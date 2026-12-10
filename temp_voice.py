@@ -447,9 +447,6 @@ class ArabicRoomModal(discord.ui.Modal):
                     raise ValueError
                 await channel.edit(bitrate=amount * 1000)
                 msg = "تم تحديث جودة الصوت."
-            elif self.field.custom_id == "room_status":
-                await channel.edit(name=f"🔊・{value[:90]}")
-                msg = "تم تحديث حالة الروم في اسمه."
             elif self.field.custom_id in {"room_trust", "room_untrust", "room_invite", "room_uninvite", "room_kick", "room_block", "room_unblock", "room_transfer"}:
                 try:
                     user_id = int(value.replace("<@", "").replace("!", "").replace(">", ""))
@@ -526,10 +523,32 @@ class ArabicRoomModal(discord.ui.Modal):
             await _reply(interaction, "تعذر تنفيذ العملية. جرّب مرة ثانية.")
 
 
-class KnockModal(discord.ui.Modal, title="طلب دخول الروم"):
-    room_id = discord.ui.TextInput(label="آيدي الروم الصوتي", max_length=25)
+class KnockRoomSelect(discord.ui.View):
+    def __init__(self, guild: discord.Guild, channels: list[discord.VoiceChannel]):
+        super().__init__(timeout=60)
+        self.guild_id = guild.id
+        options = []
+        for channel in channels[:25]:
+            owner = _owner(channel)
+            description = f"المالك: {owner.display_name}" if owner else "لا يوجد مالك معروف"
+            options.append(
+                discord.SelectOption(
+                    label=channel.name[:100],
+                    value=str(channel.id),
+                    description=description[:100],
+                )
+            )
+        select = discord.ui.Select(
+            placeholder="اختر الروم الذي تريد طلب الدخول إليه",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="tempvoice:knock_select",
+        )
+        select.callback = self.select_room
+        self.add_item(select)
 
-    async def on_submit(self, interaction: discord.Interaction) -> None:
+    async def select_room(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
         now = time.monotonic()
         previous = _knock_cooldowns.get(interaction.user.id, 0.0)
@@ -538,22 +557,32 @@ class KnockModal(discord.ui.Modal, title="طلب دخول الروم"):
             await _reply(interaction, f"انتظر {remaining} ثانية قبل إرسال طلب دخول آخر.")
             return
         _knock_cooldowns[interaction.user.id] = now
+
         try:
-            channel = interaction.guild.get_channel(int(self.room_id.value)) if interaction.guild else None
-            if not isinstance(channel, discord.VoiceChannel) or channel.id not in _all_temp_ids(interaction.client):
-                await _reply(interaction, "آيدي الروم غير صحيح أو ليس رومًا مؤقتًا.")
+            channel_id = int(interaction.data["values"][0])
+            channel = interaction.guild.get_channel(channel_id) if interaction.guild else None
+            if (
+                not isinstance(channel, discord.VoiceChannel)
+                or channel.id not in _all_temp_ids(interaction.client)
+                or channel.guild.id != self.guild_id
+            ):
+                await _reply(interaction, "هذا الروم لم يعد متاحًا.")
                 return
             owner = _owner(channel)
-            if owner:
-                await owner.send(f"العضو {interaction.user.mention} يطلب الدخول إلى رومك {channel.mention}.")
-                await _reply(interaction, "أرسلنا طلبك لمالك الروم.")
-            else:
+            if owner is None:
                 await _reply(interaction, "ما قدرنا نحدد مالك الروم.")
+                return
+            if owner.id == interaction.user.id:
+                await _reply(interaction, "أنت مالك هذا الروم بالفعل.")
+                return
+            await owner.send(
+                f"العضو {interaction.user.mention} يطلب الدخول إلى رومك {channel.mention}."
+            )
+            await _reply(interaction, "أرسلنا طلبك لمالك الروم.")
         except discord.Forbidden:
             await _reply(interaction, "تعذر إرسال الطلب؛ قد تكون الرسائل الخاصة مقفلة.")
-        except (ValueError, discord.HTTPException):
+        except (ValueError, KeyError, discord.HTTPException):
             await _reply(interaction, "تعذر إرسال الطلب.")
-
 
 def _apply_panel_emojis(
     view: discord.ui.View,
@@ -671,7 +700,26 @@ class TempVoicePanel(discord.ui.View):
 
     @discord.ui.button(label="طلب دخول", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id="tempvoice:knock", row=2)
     async def knock(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(KnockModal())
+        guild = interaction.guild
+        if guild is None:
+            await _reply(interaction, "هذا الزر يعمل داخل السيرفر فقط.")
+            return
+        channels = sorted(
+            (
+                channel for channel_id in _all_temp_ids(interaction.client)
+                if isinstance((channel := guild.get_channel(channel_id)), discord.VoiceChannel)
+            ),
+            key=lambda channel: channel.name.casefold(),
+        )
+        if not channels:
+            await _reply(interaction, "ما فيه رومات مؤقتة متاحة لطلب الدخول.")
+            return
+        view = KnockRoomSelect(guild, channels)
+        await interaction.response.send_message(
+            "اختر الروم من القائمة لإرسال طلب الدخول لمالكه:",
+            view=view,
+            ephemeral=True,
+        )
 
     @discord.ui.button(label="إخراج عضو", emoji="👋", style=discord.ButtonStyle.secondary, custom_id="tempvoice:kick", row=2)
     async def kick(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
