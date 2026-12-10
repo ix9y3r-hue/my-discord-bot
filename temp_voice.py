@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,8 @@ from discord.ext import commands
 
 logger = logging.getLogger(__name__)
 CONFIG_FILE = Path(os.getenv("TEMP_VOICE_CONFIG_FILE", "temp_voice_config.json"))
+_KNOCK_COOLDOWN_SECONDS = 60
+_knock_cooldowns: dict[int, float] = {}
 
 
 def _load_config() -> dict[int, dict[str, int]]:
@@ -27,10 +30,15 @@ def _load_config() -> dict[int, dict[str, int]]:
             raw = json.load(file)
         return {
             int(guild_id): {
+                **{
                 key: int(value)
                 for key, value in data.items()
                 if key in {"generator_channel_id", "category_id"} and value
-            }
+            },
+            "temporary_channel_ids": [
+                int(channel_id) for channel_id in data.get("temporary_channel_ids", [])
+                if str(channel_id).isdigit()
+            ],
             for guild_id, data in raw.items()
             if isinstance(data, dict)
         }
@@ -54,10 +62,13 @@ def _save_config(config: dict[int, dict[str, int]]) -> None:
 class TemporaryVoice(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.config: dict[int, dict[str, int]] = _load_config()
-        # IDs of channels created by this feature; rebuilt from the saved category
-        # and the stable channel-name prefix after a restart.
-        self.temporary_channel_ids: set[int] = set()
+        self.config: dict[int, dict[str, Any]] = _load_config()
+        # Only explicitly persisted IDs are eligible for automatic deletion.
+        self.temporary_channel_ids: set[int] = {
+            channel_id
+            for settings in self.config.values()
+            for channel_id in settings.get("temporary_channel_ids", [])
+        }
         self._creating_for: set[int] = set()
 
     @app_commands.command(
@@ -80,12 +91,18 @@ class TemporaryVoice(commands.Cog):
             return
 
         bot_member = guild.me
-        if bot_member is None or not bot_member.guild_permissions.manage_channels:
+        if (
+            bot_member is None
+            or not bot_member.guild_permissions.manage_channels
+            or not bot_member.guild_permissions.move_members
+        ):
             await interaction.response.send_message(
-                "أحتاج صلاحية **إدارة القنوات (Manage Channels)** لإنشاء الرومات.",
+                "أحتاج صلاحيات **Manage Channels** و**Move Members** لإنشاء الرومات ونقلك إليها.",
                 ephemeral=True,
             )
             return
+
+        await interaction.response.defer(ephemeral=True)
 
         if category is None and isinstance(interaction.channel, discord.abc.GuildChannel):
             category = interaction.channel.category
@@ -107,6 +124,10 @@ class TemporaryVoice(commands.Cog):
             self.config[guild.id] = {
                 "generator_channel_id": generator.id,
                 "category_id": category.id if category else 0,
+                "temporary_channel_ids": list(
+                    previous_config.get("temporary_channel_ids", [])
+                    if previous_config else []
+                ),
             }
             try:
                 _save_config(self.config)
@@ -130,21 +151,21 @@ class TemporaryVoice(commands.Cog):
                         old_generator.id,
                     )
         except discord.Forbidden:
-            await interaction.response.send_message(
-                "ما عندي صلاحيات كافية لإنشاء القناة. أعطني **Manage Channels**.",
+            await interaction.followup.send(
+                "ما عندي صلاحيات كافية لإنشاء القناة. تحقق من **Manage Channels** و**Move Members**.",
                 ephemeral=True,
             )
             return
         except OSError:
             logger.exception("Could not save temporary voice channel configuration")
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "تعذر حفظ إعدادات الرومات. أبقيت الروم السابق دون حذف إن كان موجودًا.",
                 ephemeral=True,
             )
             return
         except discord.DiscordException:
             logger.exception("Failed setting up temporary voice channels")
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "صار خطأ أثناء إعداد النظام. تأكد من صلاحيات البوت وحاول مرة ثانية.",
                 ephemeral=True,
             )
@@ -161,7 +182,7 @@ class TemporaryVoice(commands.Cog):
             color=discord.Color.from_rgb(220, 20, 60),
         )
         embed.set_footer(text="إعداد النظام مرة واحدة فقط")
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
     @app_commands.command(
