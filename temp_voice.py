@@ -422,6 +422,7 @@ class ArabicRoomModal(discord.ui.Modal):
         self.add_item(self.field)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         channel = await _room_or_reply(interaction)
         if channel is None:
             return
@@ -460,6 +461,14 @@ class ArabicRoomModal(discord.ui.Modal):
                         return
                 overwrite = channel.overwrites_for(member)
                 action = self.field.custom_id
+                current_owner = _owner(channel)
+                if (
+                    action in {"room_uninvite", "room_unblock", "room_untrust", "room_block"}
+                    and current_owner
+                    and current_owner.id == member.id
+                ):
+                    await _reply(interaction, "لا يمكن إزالة صلاحيات مالك الروم أو حظره عن طريق هذه الأزرار.")
+                    return
                 if action in {"room_trust", "room_invite"}:
                     overwrite.view_channel = True
                     overwrite.connect = True
@@ -517,6 +526,14 @@ class KnockModal(discord.ui.Modal, title="طلب دخول الروم"):
     room_id = discord.ui.TextInput(label="آيدي الروم الصوتي", max_length=25)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        now = time.monotonic()
+        previous = _knock_cooldowns.get(interaction.user.id, 0.0)
+        if now - previous < _KNOCK_COOLDOWN_SECONDS:
+            remaining = int(_KNOCK_COOLDOWN_SECONDS - (now - previous))
+            await _reply(interaction, f"انتظر {remaining} ثانية قبل إرسال طلب دخول آخر.")
+            return
+        _knock_cooldowns[interaction.user.id] = now
         try:
             channel = interaction.guild.get_channel(int(self.room_id.value)) if interaction.guild else None
             if not isinstance(channel, discord.VoiceChannel) or channel.id not in _all_temp_ids(interaction.client):
@@ -617,11 +634,10 @@ class TempVoicePanel(discord.ui.View):
         c = await _room_or_reply(interaction)
         if not c: return
         ow = c.overwrites_for(c.guild.default_role)
-        locked = ow.connect is False
-        ow.connect = None if locked else False
+        ow.connect = False
         try:
             await c.set_permissions(c.guild.default_role, overwrite=ow)
-            await _reply(interaction, "تم فتح الروم." if locked else "تم قفل الروم.")
+            await _reply(interaction, "تم قفل الروم.")
         except discord.HTTPException: await _reply(interaction, "تعذر قفل الروم أو فتحه.")
 
     @discord.ui.button(label="فتح", emoji="🔓", style=discord.ButtonStyle.secondary, custom_id="tempvoice:unlock", row=1)
@@ -673,9 +689,19 @@ class TempVoicePanel(discord.ui.View):
             await _reply(interaction, "ادخل رومًا مؤقتًا أولًا.")
             return
         owner = _owner(c)
-        if owner and owner.id != member.id:
-            await _reply(interaction, "الروم له مالك بالفعل، ولا يمكن استلامه.")
+        if (
+            owner
+            and owner.id != member.id
+            and owner.voice is not None
+            and owner.voice.channel == c
+        ):
+            await _reply(interaction, "المالك الحالي موجود في الروم؛ لا يمكن استلام الملكية الآن.")
             return
+        if owner and owner.id != member.id:
+            old_overwrite = c.overwrites_for(owner)
+            old_overwrite.manage_channels = False
+            old_overwrite.move_members = False
+            await c.set_permissions(owner, overwrite=old_overwrite, reason="استلام روم مالكه السابق غير موجود")
         ow = c.overwrites_for(member)
         ow.view_channel = True; ow.connect = True; ow.manage_channels = True; ow.move_members = True
         try:
@@ -711,7 +737,7 @@ class TempVoicePanel(discord.ui.View):
             overwrites = {
                 c.guild.default_role: discord.PermissionOverwrite(
                     view_channel=True,
-                    connect=True,
+                    connect=False,
                     send_messages=None,
                 ),
                 owner: discord.PermissionOverwrite(
