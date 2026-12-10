@@ -175,6 +175,7 @@ def _instance_records() -> list[tuple[str, bool]]:
     with _INSTANCE_CACHE_LOCK:
         if _INSTANCE_CACHE and now - _INSTANCE_CACHE_AT < INSTANCE_CACHE_TTL:
             return list(_INSTANCE_CACHE)
+        cache_ttl = INSTANCE_CACHE_TTL
         try:
             records = _load_instance_registry()
             if not records:
@@ -185,8 +186,9 @@ def _instance_records() -> list[tuple[str, bool]]:
                 type(exc).__name__,
             )
             records = [(url, True) for url in DEFAULT_API_URLS]
+            cache_ttl = INSTANCE_FAILURE_CACHE_TTL
         _INSTANCE_CACHE = records
-        _INSTANCE_CACHE_AT = now
+        _INSTANCE_CACHE_AT = now - max(0, INSTANCE_CACHE_TTL - cache_ttl)
         return list(records)
 
 
@@ -267,17 +269,22 @@ def _api_urls(
             records = [(url, True) for url in DEFAULT_API_URLS]
 
     preferred_url = _validated_api_url(preferred) if preferred else None
-    urls = [url for url, _cdn in records]
+    urls = list(dict.fromkeys(url for url, _cdn in records))
     if preferred_url and preferred_url in urls:
         urls.remove(preferred_url)
+        random.shuffle(urls)
         urls.insert(0, preferred_url)
+    else:
+        random.shuffle(urls)
 
     limit = MAX_STREAM_INSTANCES if require_cdn else MAX_SEARCH_INSTANCES
-    result = list(dict.fromkeys(urls))[:limit]
+    result = urls[:limit]
     return result or list(DEFAULT_API_URLS)
 
 
 def _request_json(api_base: str, path: str, params: dict[str, str] | None = None) -> Any:
+    if not _assert_public_https_url(api_base):
+        raise ValueError("Piped API host did not resolve exclusively to public IP addresses")
     url = api_base.rstrip("/") + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
@@ -331,8 +338,8 @@ def search_video(query: str) -> dict[str, Any] | None:
                     continue
                 video_id = (
                     extract_video_id(str(item.get("url") or ""))
-                    or extract_video_id(str(item.get("id") or ""))
-                    or extract_video_id(str(item.get("videoId") or ""))
+                    or _extract_video_id_value(str(item.get("id") or ""))
+                    or _extract_video_id_value(str(item.get("videoId") or ""))
                 )
                 if not video_id:
                     continue
@@ -371,6 +378,7 @@ def _media_host_is_from_instance(
         or not api.hostname
         or media.username
         or media.password
+        or not _assert_public_https_url(media_url)
     ):
         return False
 
@@ -386,6 +394,7 @@ def _media_host_is_from_instance(
     if (
         proxy.scheme != "https"
         or not proxy.hostname
+        or not _assert_public_https_url(proxy_url)
         or proxy.username
         or proxy.password
         or proxy.path not in ("", "/")
