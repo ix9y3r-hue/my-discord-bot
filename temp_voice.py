@@ -237,19 +237,23 @@ class TemporaryVoice(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        # Rebuild our temporary-channel registry after bot restarts.
+        # Restore only explicitly persisted IDs. Never infer ownership from names.
         for guild in self.bot.guilds:
-            settings = self.config.get(guild.id, {})
-            category_id = settings.get("category_id")
-            category = guild.get_channel(category_id) if category_id else None
-            if isinstance(category, discord.CategoryChannel):
-                candidates = category.voice_channels
-            else:
-                # The category is optional; recover temporary rooms across the guild after restart.
-                candidates = guild.voice_channels
-            for channel in candidates:
-                if channel.name.startswith("🔊・"):
-                    self.temporary_channel_ids.add(channel.id)
+            settings = self.config.get(guild.id)
+            if settings is None:
+                continue
+            raw_ids = settings.get("temporary_channel_ids", [])
+            valid_ids = {
+                int(channel_id) for channel_id in raw_ids
+                if str(channel_id).isdigit()
+                and isinstance(guild.get_channel(int(channel_id)), discord.VoiceChannel)
+            }
+            settings["temporary_channel_ids"] = sorted(valid_ids)
+            self.temporary_channel_ids.update(valid_ids)
+        try:
+            _save_config(self.config)
+        except OSError:
+            logger.exception("Could not persist recovered temporary-room IDs")
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -258,7 +262,7 @@ class TemporaryVoice(commands.Cog):
         before: discord.VoiceState,
         after: discord.VoiceState,
     ) -> None:
-        if member.bot or member.guild is None:
+        if member.guild is None:
             return
 
         guild = member.guild
@@ -267,14 +271,26 @@ class TemporaryVoice(commands.Cog):
         category_id = settings.get("category_id")
 
         # Create a channel when a member joins the generator channel.
-        if after.channel is not None and after.channel.id == generator_id:
+        if (
+            not member.bot
+            and generator_id
+            and after.channel is not None
+            and after.channel.id == generator_id
+        ):
             if member.id in self._creating_for:
                 return
             self._creating_for.add(member.id)
             try:
                 bot_member = guild.me
-                if bot_member is None or not bot_member.guild_permissions.manage_channels:
-                    logger.warning("Missing Manage Channels permission in guild %s", guild.id)
+                if (
+                    bot_member is None
+                    or not bot_member.guild_permissions.manage_channels
+                    or not bot_member.guild_permissions.move_members
+                ):
+                    logger.warning(
+                        "Missing Manage Channels or Move Members permission in guild %s",
+                        guild.id,
+                    )
                     return
 
                 category = guild.get_channel(category_id) if category_id else after.channel.category
@@ -294,6 +310,12 @@ class TemporaryVoice(commands.Cog):
                         mute_members=True,
                         deafen_members=True,
                     ),
+                    bot_member: discord.PermissionOverwrite(
+                        view_channel=True,
+                        connect=True,
+                        manage_channels=True,
+                        move_members=True,
+                    ),
                 }
                 temp_channel = await guild.create_voice_channel(
                     name=f"🔊・{member.display_name}",
@@ -302,7 +324,26 @@ class TemporaryVoice(commands.Cog):
                     reason=f"روم مؤقت للعضو {member} ({member.id})",
                 )
                 self.temporary_channel_ids.add(temp_channel.id)
-                await member.move_to(temp_channel, reason="نقل العضو إلى رومه المؤقت")
+                settings.setdefault("temporary_channel_ids", []).append(temp_channel.id)
+                try:
+                    _save_config(self.config)
+                    await member.move_to(temp_channel, reason="نقل العضو إلى رومه المؤقت")
+                except (discord.Forbidden, discord.HTTPException, OSError):
+                    # Roll back the channel if its owner cannot be moved into it.
+                    self.temporary_channel_ids.discard(temp_channel.id)
+                    settings["temporary_channel_ids"] = [
+                        value for value in settings.get("temporary_channel_ids", [])
+                        if int(value) != temp_channel.id
+                    ]
+                    try:
+                        _save_config(self.config)
+                    except OSError:
+                        logger.exception("Could not persist temporary-room rollback")
+                    try:
+                        await temp_channel.delete(reason="تنظيف روم تعذر نقل مالكه إليه")
+                    except discord.DiscordException:
+                        logger.exception("Could not delete orphan temporary room %s", temp_channel.id)
+                    raise
             except discord.Forbidden:
                 logger.warning("Insufficient permissions to create/move temporary voice channel")
             except discord.HTTPException:
@@ -323,6 +364,16 @@ class TemporaryVoice(commands.Cog):
                     logger.exception("Failed deleting temporary channel %s", before.channel.id)
                 finally:
                     self.temporary_channel_ids.discard(before.channel.id)
+                    settings = self.config.get(guild.id)
+                    if settings is not None:
+                        settings["temporary_channel_ids"] = [
+                            value for value in settings.get("temporary_channel_ids", [])
+                            if int(value) != before.channel.id
+                        ]
+                        try:
+                            _save_config(self.config)
+                        except OSError:
+                            logger.exception("Could not persist temporary-room cleanup")
 
 
 
