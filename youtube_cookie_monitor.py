@@ -41,7 +41,7 @@ def has_ytdlp_auth_cookies(cookies: Any) -> bool:
         expires = getattr(cookie, "expires", None)
         if not _is_youtube_cookie_domain(domain):
             continue
-        if expires is not None and expires <= now:
+        if expires not in (None, 0) and expires <= now:
             continue
         if name in _AUTH_COOKIE_NAMES:
             names.add(name)
@@ -89,7 +89,7 @@ def check_youtube_cookie_status(
     now = int(time.time())
     active_cookies = [
         cookie for cookie in auth_cookies
-        if cookie.expires is None or cookie.expires > now
+        if cookie.expires in (None, 0) or cookie.expires > now
     ]
     if not active_cookies:
         return {
