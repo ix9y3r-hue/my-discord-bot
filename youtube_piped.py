@@ -81,10 +81,53 @@ def _validated_api_url(candidate: str) -> str | None:
     try:
         host = parsed.hostname.encode("idna").decode("ascii").lower()
         port = f":{parsed.port}" if parsed.port else ""
-    except (UnicodeError, ValueError):
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    except UnicodeError:
+        return None
+    if address is not None and not address.is_global:
+        return None
+    if host in {"localhost", "metadata.google.internal"} or host.endswith(
+        (".localhost", ".local", ".internal", ".lan")
+    ):
         return None
     return f"https://{host}{port}"
 
+
+def _host_resolves_publicly(host: str) -> bool:
+    """Reject private, loopback, link-local and reserved DNS targets."""
+    try:
+        literal = ipaddress.ip_address(host)
+        return literal.is_global
+    except ValueError:
+        pass
+    if host in {"localhost", "metadata.google.internal"} or host.endswith(
+        (".localhost", ".local", ".internal", ".lan")
+    ):
+        return False
+    try:
+        addresses = {
+            ipaddress.ip_address(item[4][0])
+            for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        }
+    except (OSError, ValueError):
+        return False
+    return bool(addresses) and all(address.is_global for address in addresses)
+
+
+def _assert_public_https_url(value: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(value)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and not parsed.username
+        and not parsed.password
+        and _host_resolves_publicly(parsed.hostname.lower())
+    )
 
 def _parse_instance_registry(markdown: str) -> list[tuple[str, bool]]:
     """Parse the official public-instance Markdown table."""
