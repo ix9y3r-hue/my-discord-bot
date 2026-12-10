@@ -6,12 +6,16 @@ cookies or Discord credentials are ever sent to Piped.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
+import random
 import re
+import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -30,6 +34,7 @@ INSTANCE_REGISTRY_URL = (
     "main/content/docs/public-instances/index.md"
 )
 INSTANCE_CACHE_TTL = 6 * 60 * 60
+INSTANCE_FAILURE_CACHE_TTL = 5 * 60
 MAX_SEARCH_INSTANCES = 5
 MAX_STREAM_INSTANCES = 3
 try:
@@ -78,8 +83,52 @@ def _validated_api_url(candidate: str) -> str | None:
         port = f":{parsed.port}" if parsed.port else ""
     except (UnicodeError, ValueError):
         return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        return None
+    if host in {"localhost", "metadata.google.internal"} or host.endswith(
+        (".localhost", ".local", ".internal", ".lan")
+    ):
+        return None
     return f"https://{host}{port}"
 
+
+def _host_resolves_publicly(host: str) -> bool:
+    """Reject private, loopback, link-local and reserved DNS targets."""
+    try:
+        literal = ipaddress.ip_address(host)
+        return literal.is_global
+    except ValueError:
+        pass
+    if host in {"localhost", "metadata.google.internal"} or host.endswith(
+        (".localhost", ".local", ".internal", ".lan")
+    ):
+        return False
+    try:
+        addresses = {
+            ipaddress.ip_address(item[4][0])
+            for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        }
+    except (OSError, ValueError):
+        return False
+    return bool(addresses) and all(address.is_global for address in addresses)
+
+
+def _assert_public_https_url(value: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(value)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and not parsed.username
+        and not parsed.password
+        and _host_resolves_publicly(parsed.hostname.lower())
+    )
 
 def _parse_instance_registry(markdown: str) -> list[tuple[str, bool]]:
     """Parse the official public-instance Markdown table."""
@@ -127,6 +176,7 @@ def _instance_records() -> list[tuple[str, bool]]:
     with _INSTANCE_CACHE_LOCK:
         if _INSTANCE_CACHE and now - _INSTANCE_CACHE_AT < INSTANCE_CACHE_TTL:
             return list(_INSTANCE_CACHE)
+        cache_ttl = INSTANCE_CACHE_TTL
         try:
             records = _load_instance_registry()
             if not records:
@@ -137,8 +187,9 @@ def _instance_records() -> list[tuple[str, bool]]:
                 type(exc).__name__,
             )
             records = [(url, True) for url in DEFAULT_API_URLS]
+            cache_ttl = INSTANCE_FAILURE_CACHE_TTL
         _INSTANCE_CACHE = records
-        _INSTANCE_CACHE_AT = now
+        _INSTANCE_CACHE_AT = now - max(0, INSTANCE_CACHE_TTL - cache_ttl)
         return list(records)
 
 
@@ -159,14 +210,21 @@ def _error_kind(exc: BaseException) -> str:
 def extract_video_id(value: str) -> str | None:
     """Extract an 11-character YouTube video ID from a supported URL."""
     value = str(value or "").strip()
-    if VIDEO_ID_RE.fullmatch(value):
-        return value
     try:
         parsed = urllib.parse.urlparse(value)
     except ValueError:
         return None
 
     host = (parsed.hostname or "").lower()
+    is_youtube_host = (
+        host == "youtu.be"
+        or host.endswith(".youtu.be")
+        or host == "youtube.com"
+        or host.endswith(".youtube.com")
+    )
+    if parsed.scheme not in {"https", "http"} or not is_youtube_host:
+        return None
+
     video_id = ""
     if host == "youtu.be" or host.endswith(".youtu.be"):
         video_id = parsed.path.strip("/").split("/", 1)[0]
@@ -182,6 +240,12 @@ def extract_video_id(value: str) -> str | None:
                         break
 
     return video_id if VIDEO_ID_RE.fullmatch(video_id) else None
+
+
+def _extract_video_id_value(value: str) -> str | None:
+    """Accept a bare ID only when it came from a structured Piped result."""
+    value = str(value or "").strip()
+    return value if VIDEO_ID_RE.fullmatch(value) else extract_video_id(value)
 
 
 def _api_urls(
@@ -206,17 +270,22 @@ def _api_urls(
             records = [(url, True) for url in DEFAULT_API_URLS]
 
     preferred_url = _validated_api_url(preferred) if preferred else None
-    urls = [url for url, _cdn in records]
+    urls = list(dict.fromkeys(url for url, _cdn in records))
     if preferred_url and preferred_url in urls:
         urls.remove(preferred_url)
+        random.shuffle(urls)
         urls.insert(0, preferred_url)
+    else:
+        random.shuffle(urls)
 
     limit = MAX_STREAM_INSTANCES if require_cdn else MAX_SEARCH_INSTANCES
-    result = list(dict.fromkeys(urls))[:limit]
+    result = urls[:limit]
     return result or list(DEFAULT_API_URLS)
 
 
 def _request_json(api_base: str, path: str, params: dict[str, str] | None = None) -> Any:
+    if not _assert_public_https_url(api_base):
+        raise ValueError("Piped API host did not resolve exclusively to public IP addresses")
     url = api_base.rstrip("/") + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
@@ -270,8 +339,8 @@ def search_video(query: str) -> dict[str, Any] | None:
                     continue
                 video_id = (
                     extract_video_id(str(item.get("url") or ""))
-                    or extract_video_id(str(item.get("id") or ""))
-                    or extract_video_id(str(item.get("videoId") or ""))
+                    or _extract_video_id_value(str(item.get("id") or ""))
+                    or _extract_video_id_value(str(item.get("videoId") or ""))
                 )
                 if not video_id:
                     continue
@@ -310,6 +379,7 @@ def _media_host_is_from_instance(
         or not api.hostname
         or media.username
         or media.password
+        or not _assert_public_https_url(media_url)
     ):
         return False
 
@@ -325,6 +395,7 @@ def _media_host_is_from_instance(
     if (
         proxy.scheme != "https"
         or not proxy.hostname
+        or not _assert_public_https_url(proxy_url)
         or proxy.username
         or proxy.password
         or proxy.path not in ("", "/")
@@ -357,6 +428,7 @@ def get_audio_stream(
         )
         return None
 
+    saw_transient_failure = False
     for api_base in _api_urls(preferred_api, require_cdn=True):
         try:
             payload = _request_json(api_base, f"/streams/{video_id}")
@@ -420,18 +492,20 @@ def get_audio_stream(
                 "api_base": api_base,
             }
         except Exception as exc:
+            if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (400, 404, 410):
+                saw_transient_failure = True
             logger.warning(
                 "Piped stream request failed (api_host=%s, error=%s)",
                 _url_host(api_base),
                 _error_kind(exc),
             )
-    global _STREAM_FAILURE_UNTIL
-    with _STREAM_FAILURE_LOCK:
-        _STREAM_FAILURE_UNTIL = time.monotonic() + STREAM_FAILURE_COOLDOWN_SECONDS
-    logger.warning(
-        "Piped stream failed for video_id=%s on all eligible CDN instances; "
-        "cooling down for %ss",
-        video_id,
-        STREAM_FAILURE_COOLDOWN_SECONDS,
-    )
+    if saw_transient_failure:
+        global _STREAM_FAILURE_UNTIL
+        with _STREAM_FAILURE_LOCK:
+            _STREAM_FAILURE_UNTIL = time.monotonic() + STREAM_FAILURE_COOLDOWN_SECONDS
+        logger.warning(
+            "Piped infrastructure failed for video_id=%s; cooling down for %ss",
+            video_id,
+            STREAM_FAILURE_COOLDOWN_SECONDS,
+        )
     return None

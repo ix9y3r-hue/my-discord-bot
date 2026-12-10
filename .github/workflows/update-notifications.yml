@@ -48,7 +48,7 @@ jobs:
             | jq -r '.workflow_runs[0].head_sha // empty')
 
           if [ -n "$LAST_SHA" ] && git cat-file -e "$LAST_SHA^{commit}" 2>/dev/null; then
-            CHANGELOG=$(git log "$LAST_SHA..HEAD" --format=%s --reverse | head -n 12)
+            CHANGELOG=$(git log "$LAST_SHA..HEAD" --format=%s -n 12 | tac)
           else
             CHANGELOG=$(git log -n 8 --format=%s --reverse HEAD)
           fi

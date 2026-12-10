@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,17 +20,26 @@ from discord.ext import commands
 
 logger = logging.getLogger(__name__)
 CONFIG_FILE = Path(os.getenv("TEMP_VOICE_CONFIG_FILE", "temp_voice_config.json"))
+_KNOCK_COOLDOWN_SECONDS = 60
+_knock_cooldowns: dict[int, float] = {}
 
 
-def _load_config() -> dict[int, dict[str, int]]:
+def _load_config() -> dict[int, dict[str, Any]]:
     try:
         with CONFIG_FILE.open("r", encoding="utf-8") as file:
             raw = json.load(file)
         return {
             int(guild_id): {
-                key: int(value)
-                for key, value in data.items()
-                if key in {"generator_channel_id", "category_id"} and value
+                **{
+                    key: int(value)
+                    for key, value in data.items()
+                    if key in {"generator_channel_id", "category_id"} and value
+                },
+                "temporary_channel_ids": [
+                    int(channel_id)
+                    for channel_id in data.get("temporary_channel_ids", [])
+                    if str(channel_id).isdigit()
+                ],
             }
             for guild_id, data in raw.items()
             if isinstance(data, dict)
@@ -37,8 +47,7 @@ def _load_config() -> dict[int, dict[str, int]]:
     except (OSError, ValueError, TypeError):
         return {}
 
-
-def _save_config(config: dict[int, dict[str, int]]) -> None:
+def _save_config(config: dict[int, dict[str, Any]]) -> None:
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     temporary = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
     with temporary.open("w", encoding="utf-8") as file:
@@ -54,10 +63,13 @@ def _save_config(config: dict[int, dict[str, int]]) -> None:
 class TemporaryVoice(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.config: dict[int, dict[str, int]] = _load_config()
-        # IDs of channels created by this feature; rebuilt from the saved category
-        # and the stable channel-name prefix after a restart.
-        self.temporary_channel_ids: set[int] = set()
+        self.config: dict[int, dict[str, Any]] = _load_config()
+        # Only explicitly persisted IDs are eligible for automatic deletion.
+        self.temporary_channel_ids: set[int] = {
+            channel_id
+            for settings in self.config.values()
+            for channel_id in settings.get("temporary_channel_ids", [])
+        }
         self._creating_for: set[int] = set()
 
     @app_commands.command(
@@ -80,12 +92,18 @@ class TemporaryVoice(commands.Cog):
             return
 
         bot_member = guild.me
-        if bot_member is None or not bot_member.guild_permissions.manage_channels:
+        if (
+            bot_member is None
+            or not bot_member.guild_permissions.manage_channels
+            or not bot_member.guild_permissions.move_members
+        ):
             await interaction.response.send_message(
-                "أحتاج صلاحية **إدارة القنوات (Manage Channels)** لإنشاء الرومات.",
+                "أحتاج صلاحيات **Manage Channels** و**Move Members** لإنشاء الرومات ونقلك إليها.",
                 ephemeral=True,
             )
             return
+
+        await interaction.response.defer(ephemeral=True)
 
         if category is None and isinstance(interaction.channel, discord.abc.GuildChannel):
             category = interaction.channel.category
@@ -107,6 +125,10 @@ class TemporaryVoice(commands.Cog):
             self.config[guild.id] = {
                 "generator_channel_id": generator.id,
                 "category_id": category.id if category else 0,
+                "temporary_channel_ids": list(
+                    previous_config.get("temporary_channel_ids", [])
+                    if previous_config else []
+                ),
             }
             try:
                 _save_config(self.config)
@@ -130,21 +152,21 @@ class TemporaryVoice(commands.Cog):
                         old_generator.id,
                     )
         except discord.Forbidden:
-            await interaction.response.send_message(
-                "ما عندي صلاحيات كافية لإنشاء القناة. أعطني **Manage Channels**.",
+            await interaction.followup.send(
+                "ما عندي صلاحيات كافية لإنشاء القناة. تحقق من **Manage Channels** و**Move Members**.",
                 ephemeral=True,
             )
             return
         except OSError:
             logger.exception("Could not save temporary voice channel configuration")
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "تعذر حفظ إعدادات الرومات. أبقيت الروم السابق دون حذف إن كان موجودًا.",
                 ephemeral=True,
             )
             return
         except discord.DiscordException:
             logger.exception("Failed setting up temporary voice channels")
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "صار خطأ أثناء إعداد النظام. تأكد من صلاحيات البوت وحاول مرة ثانية.",
                 ephemeral=True,
             )
@@ -161,7 +183,7 @@ class TemporaryVoice(commands.Cog):
             color=discord.Color.from_rgb(220, 20, 60),
         )
         embed.set_footer(text="إعداد النظام مرة واحدة فقط")
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
     @app_commands.command(
@@ -216,19 +238,26 @@ class TemporaryVoice(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        # Rebuild our temporary-channel registry after bot restarts.
+        # Restore only explicitly persisted IDs. Never infer ownership from names.
         for guild in self.bot.guilds:
-            settings = self.config.get(guild.id, {})
-            category_id = settings.get("category_id")
-            category = guild.get_channel(category_id) if category_id else None
-            if isinstance(category, discord.CategoryChannel):
-                candidates = category.voice_channels
-            else:
-                # The category is optional; recover temporary rooms across the guild after restart.
-                candidates = guild.voice_channels
-            for channel in candidates:
-                if channel.name.startswith("🔊・"):
-                    self.temporary_channel_ids.add(channel.id)
+            settings = self.config.get(guild.id)
+            if settings is None:
+                continue
+            raw_ids = settings.get("temporary_channel_ids", [])
+            configured_ids = {
+                int(channel_id) for channel_id in raw_ids if str(channel_id).isdigit()
+            }
+            valid_ids = {
+                channel_id for channel_id in configured_ids
+                if isinstance(guild.get_channel(channel_id), discord.VoiceChannel)
+            }
+            self.temporary_channel_ids.difference_update(configured_ids - valid_ids)
+            settings["temporary_channel_ids"] = sorted(valid_ids)
+            self.temporary_channel_ids.update(valid_ids)
+        try:
+            _save_config(self.config)
+        except OSError:
+            logger.exception("Could not persist recovered temporary-room IDs")
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -237,7 +266,7 @@ class TemporaryVoice(commands.Cog):
         before: discord.VoiceState,
         after: discord.VoiceState,
     ) -> None:
-        if member.bot or member.guild is None:
+        if member.guild is None:
             return
 
         guild = member.guild
@@ -246,14 +275,26 @@ class TemporaryVoice(commands.Cog):
         category_id = settings.get("category_id")
 
         # Create a channel when a member joins the generator channel.
-        if after.channel is not None and after.channel.id == generator_id:
+        if (
+            not member.bot
+            and generator_id
+            and after.channel is not None
+            and after.channel.id == generator_id
+        ):
             if member.id in self._creating_for:
                 return
             self._creating_for.add(member.id)
             try:
                 bot_member = guild.me
-                if bot_member is None or not bot_member.guild_permissions.manage_channels:
-                    logger.warning("Missing Manage Channels permission in guild %s", guild.id)
+                if (
+                    bot_member is None
+                    or not bot_member.guild_permissions.manage_channels
+                    or not bot_member.guild_permissions.move_members
+                ):
+                    logger.warning(
+                        "Missing Manage Channels or Move Members permission in guild %s",
+                        guild.id,
+                    )
                     return
 
                 category = guild.get_channel(category_id) if category_id else after.channel.category
@@ -273,6 +314,12 @@ class TemporaryVoice(commands.Cog):
                         mute_members=True,
                         deafen_members=True,
                     ),
+                    bot_member: discord.PermissionOverwrite(
+                        view_channel=True,
+                        connect=True,
+                        manage_channels=True,
+                        move_members=True,
+                    ),
                 }
                 temp_channel = await guild.create_voice_channel(
                     name=f"🔊・{member.display_name}",
@@ -281,7 +328,26 @@ class TemporaryVoice(commands.Cog):
                     reason=f"روم مؤقت للعضو {member} ({member.id})",
                 )
                 self.temporary_channel_ids.add(temp_channel.id)
-                await member.move_to(temp_channel, reason="نقل العضو إلى رومه المؤقت")
+                settings.setdefault("temporary_channel_ids", []).append(temp_channel.id)
+                try:
+                    _save_config(self.config)
+                    await member.move_to(temp_channel, reason="نقل العضو إلى رومه المؤقت")
+                except (discord.Forbidden, discord.HTTPException, OSError):
+                    # Roll back the channel if its owner cannot be moved into it.
+                    self.temporary_channel_ids.discard(temp_channel.id)
+                    settings["temporary_channel_ids"] = [
+                        value for value in settings.get("temporary_channel_ids", [])
+                        if int(value) != temp_channel.id
+                    ]
+                    try:
+                        _save_config(self.config)
+                    except OSError:
+                        logger.exception("Could not persist temporary-room rollback")
+                    try:
+                        await temp_channel.delete(reason="تنظيف روم تعذر نقل مالكه إليه")
+                    except discord.DiscordException:
+                        logger.exception("Could not delete orphan temporary room %s", temp_channel.id)
+                    raise
             except discord.Forbidden:
                 logger.warning("Insufficient permissions to create/move temporary voice channel")
             except discord.HTTPException:
@@ -302,6 +368,16 @@ class TemporaryVoice(commands.Cog):
                     logger.exception("Failed deleting temporary channel %s", before.channel.id)
                 finally:
                     self.temporary_channel_ids.discard(before.channel.id)
+                    settings = self.config.get(guild.id)
+                    if settings is not None:
+                        settings["temporary_channel_ids"] = [
+                            value for value in settings.get("temporary_channel_ids", [])
+                            if int(value) != before.channel.id
+                        ]
+                        try:
+                            _save_config(self.config)
+                        except OSError:
+                            logger.exception("Could not persist temporary-room cleanup")
 
 
 
@@ -350,6 +426,7 @@ class ArabicRoomModal(discord.ui.Modal):
         self.add_item(self.field)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
         channel = await _room_or_reply(interaction)
         if channel is None:
             return
@@ -370,9 +447,6 @@ class ArabicRoomModal(discord.ui.Modal):
                     raise ValueError
                 await channel.edit(bitrate=amount * 1000)
                 msg = "تم تحديث جودة الصوت."
-            elif self.field.custom_id == "room_status":
-                await channel.edit(name=f"🔊・{value[:90]}")
-                msg = "تم تحديث حالة الروم في اسمه."
             elif self.field.custom_id in {"room_trust", "room_untrust", "room_invite", "room_uninvite", "room_kick", "room_block", "room_unblock", "room_transfer"}:
                 try:
                     user_id = int(value.replace("<@", "").replace("!", "").replace(">", ""))
@@ -388,6 +462,14 @@ class ArabicRoomModal(discord.ui.Modal):
                         return
                 overwrite = channel.overwrites_for(member)
                 action = self.field.custom_id
+                current_owner = _owner(channel)
+                if (
+                    action in {"room_uninvite", "room_unblock", "room_untrust", "room_block"}
+                    and current_owner
+                    and current_owner.id == member.id
+                ):
+                    await _reply(interaction, "لا يمكن إزالة صلاحيات مالك الروم أو حظره عن طريق هذه الأزرار.")
+                    return
                 if action in {"room_trust", "room_invite"}:
                     overwrite.view_channel = True
                     overwrite.connect = True
@@ -441,26 +523,66 @@ class ArabicRoomModal(discord.ui.Modal):
             await _reply(interaction, "تعذر تنفيذ العملية. جرّب مرة ثانية.")
 
 
-class KnockModal(discord.ui.Modal, title="طلب دخول الروم"):
-    room_id = discord.ui.TextInput(label="آيدي الروم الصوتي", max_length=25)
+class KnockRoomSelect(discord.ui.View):
+    def __init__(self, guild: discord.Guild, channels: list[discord.VoiceChannel]):
+        super().__init__(timeout=60)
+        self.guild_id = guild.id
+        options = []
+        for channel in channels[:25]:
+            owner = _owner(channel)
+            description = f"المالك: {owner.display_name}" if owner else "لا يوجد مالك معروف"
+            options.append(
+                discord.SelectOption(
+                    label=channel.name[:100],
+                    value=str(channel.id),
+                    description=description[:100],
+                )
+            )
+        select = discord.ui.Select(
+            placeholder="اختر الروم الذي تريد طلب الدخول إليه",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="tempvoice:knock_select",
+        )
+        select.callback = self.select_room
+        self.add_item(select)
 
-    async def on_submit(self, interaction: discord.Interaction) -> None:
+    async def select_room(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        now = time.monotonic()
+        previous = _knock_cooldowns.get(interaction.user.id, 0.0)
+        if now - previous < _KNOCK_COOLDOWN_SECONDS:
+            remaining = int(_KNOCK_COOLDOWN_SECONDS - (now - previous))
+            await _reply(interaction, f"انتظر {remaining} ثانية قبل إرسال طلب دخول آخر.")
+            return
+        _knock_cooldowns[interaction.user.id] = now
+
         try:
-            channel = interaction.guild.get_channel(int(self.room_id.value)) if interaction.guild else None
-            if not isinstance(channel, discord.VoiceChannel) or channel.id not in _all_temp_ids(interaction.client):
-                await _reply(interaction, "آيدي الروم غير صحيح أو ليس رومًا مؤقتًا.")
+            channel_id = int(interaction.data["values"][0])
+            channel = interaction.guild.get_channel(channel_id) if interaction.guild else None
+            if (
+                not isinstance(channel, discord.VoiceChannel)
+                or channel.id not in _all_temp_ids(interaction.client)
+                or channel.guild.id != self.guild_id
+            ):
+                await _reply(interaction, "هذا الروم لم يعد متاحًا.")
                 return
             owner = _owner(channel)
-            if owner:
-                await owner.send(f"العضو {interaction.user.mention} يطلب الدخول إلى رومك {channel.mention}.")
-                await _reply(interaction, "أرسلنا طلبك لمالك الروم.")
-            else:
+            if owner is None:
                 await _reply(interaction, "ما قدرنا نحدد مالك الروم.")
+                return
+            if owner.id == interaction.user.id:
+                await _reply(interaction, "أنت مالك هذا الروم بالفعل.")
+                return
+            await owner.send(
+                f"العضو {interaction.user.mention} يطلب الدخول إلى رومك {channel.mention}."
+            )
+            await _reply(interaction, "أرسلنا طلبك لمالك الروم.")
         except discord.Forbidden:
             await _reply(interaction, "تعذر إرسال الطلب؛ قد تكون الرسائل الخاصة مقفلة.")
-        except (ValueError, discord.HTTPException):
+        except (ValueError, KeyError, discord.HTTPException):
             await _reply(interaction, "تعذر إرسال الطلب.")
-
 
 def _apply_panel_emojis(
     view: discord.ui.View,
@@ -545,11 +667,10 @@ class TempVoicePanel(discord.ui.View):
         c = await _room_or_reply(interaction)
         if not c: return
         ow = c.overwrites_for(c.guild.default_role)
-        locked = ow.connect is False
-        ow.connect = None if locked else False
+        ow.connect = False
         try:
             await c.set_permissions(c.guild.default_role, overwrite=ow)
-            await _reply(interaction, "تم فتح الروم." if locked else "تم قفل الروم.")
+            await _reply(interaction, "تم قفل الروم.")
         except discord.HTTPException: await _reply(interaction, "تعذر قفل الروم أو فتحه.")
 
     @discord.ui.button(label="فتح", emoji="🔓", style=discord.ButtonStyle.secondary, custom_id="tempvoice:unlock", row=1)
@@ -579,7 +700,26 @@ class TempVoicePanel(discord.ui.View):
 
     @discord.ui.button(label="طلب دخول", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id="tempvoice:knock", row=2)
     async def knock(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(KnockModal())
+        guild = interaction.guild
+        if guild is None:
+            await _reply(interaction, "هذا الزر يعمل داخل السيرفر فقط.")
+            return
+        channels = sorted(
+            (
+                channel for channel_id in _all_temp_ids(interaction.client)
+                if isinstance((channel := guild.get_channel(channel_id)), discord.VoiceChannel)
+            ),
+            key=lambda channel: channel.name.casefold(),
+        )
+        if not channels:
+            await _reply(interaction, "ما فيه رومات مؤقتة متاحة لطلب الدخول.")
+            return
+        view = KnockRoomSelect(guild, channels)
+        await interaction.response.send_message(
+            "اختر الروم من القائمة لإرسال طلب الدخول لمالكه:",
+            view=view,
+            ephemeral=True,
+        )
 
     @discord.ui.button(label="إخراج عضو", emoji="👋", style=discord.ButtonStyle.secondary, custom_id="tempvoice:kick", row=2)
     async def kick(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -601,9 +741,19 @@ class TempVoicePanel(discord.ui.View):
             await _reply(interaction, "ادخل رومًا مؤقتًا أولًا.")
             return
         owner = _owner(c)
-        if owner and owner.id != member.id:
-            await _reply(interaction, "الروم له مالك بالفعل، ولا يمكن استلامه.")
+        if (
+            owner
+            and owner.id != member.id
+            and owner.voice is not None
+            and owner.voice.channel == c
+        ):
+            await _reply(interaction, "المالك الحالي موجود في الروم؛ لا يمكن استلام الملكية الآن.")
             return
+        if owner and owner.id != member.id:
+            old_overwrite = c.overwrites_for(owner)
+            old_overwrite.manage_channels = False
+            old_overwrite.move_members = False
+            await c.set_permissions(owner, overwrite=old_overwrite, reason="استلام روم مالكه السابق غير موجود")
         ow = c.overwrites_for(member)
         ow.view_channel = True; ow.connect = True; ow.manage_channels = True; ow.move_members = True
         try:
@@ -639,7 +789,7 @@ class TempVoicePanel(discord.ui.View):
             overwrites = {
                 c.guild.default_role: discord.PermissionOverwrite(
                     view_channel=True,
-                    connect=True,
+                    connect=False,
                     send_messages=None,
                 ),
                 owner: discord.PermissionOverwrite(

@@ -71,6 +71,34 @@ class YoutubeLocalDownloadTests(unittest.TestCase):
 
         self.assertFalse(os.path.exists(result["local_media_dir"]))
 
+    def test_duration_limit_rejects_long_video_before_download(self):
+        class LongYoutubeDL(FakeYoutubeDL):
+            def extract_info(self, url, download=False, process=True):
+                self.download_calls.append((url, download, process))
+                return {"id": "long123", "title": "Too long", "duration": 9000}
+
+        with self.assertRaisesRegex(ValueError, "duration exceeds"):
+            download_youtube_audio(
+                "https://www.youtube.com/watch?v=AbCdEf12345",
+                ydl_factory=LongYoutubeDL,
+            )
+
+    def test_size_limit_is_passed_to_ytdlp_and_checked_before_download(self):
+        class LargeYoutubeDL(FakeYoutubeDL):
+            def extract_info(self, url, download=False, process=True):
+                self.download_calls.append((url, download, process))
+                return {
+                    "id": "large123",
+                    "title": "Too large",
+                    "filesize_approx": 200 * 1024 * 1024,
+                }
+
+        with self.assertRaisesRegex(ValueError, "size exceeds"):
+            download_youtube_audio(
+                "https://www.youtube.com/watch?v=AbCdEf12345",
+                ydl_factory=LargeYoutubeDL,
+            )
+
     def test_live_stream_is_returned_directly_without_downloading(self):
         class FakeLiveYoutubeDL(FakeYoutubeDL):
             def extract_info(self, url, download=False, process=True):

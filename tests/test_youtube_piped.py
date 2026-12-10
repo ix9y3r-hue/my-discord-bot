@@ -54,14 +54,39 @@ privacy.com.de | https://piped-api.privacy.com.de | DE | No | badge
 
 
 class PipedMediaValidationTests(unittest.TestCase):
-    def test_media_url_is_allowed_when_it_matches_response_proxy_url(self):
-        self.assertTrue(
-            youtube_piped._media_host_is_from_instance(
-                "https://media-cdn.example.net/audio?token=secret",
-                "https://api.piped.example.org",
-                "https://media-cdn.example.net",
+    def test_video_id_requires_a_real_youtube_host(self):
+        self.assertIsNone(youtube_piped.extract_video_id("Radioactive"))
+        self.assertIsNone(
+            youtube_piped.extract_video_id(
+                "https://example.com/watch?v=AbCdEf12345"
             )
         )
+        self.assertEqual(
+            youtube_piped.extract_video_id(
+                "https://www.youtube.com/watch?v=AbCdEf12345"
+            ),
+            "AbCdEf12345",
+        )
+
+    def test_private_and_local_api_hosts_are_rejected(self):
+        for value in (
+            "https://localhost",
+            "https://127.0.0.1",
+            "https://10.0.0.2",
+            "https://192.168.1.1",
+            "https://metadata.google.internal",
+        ):
+            self.assertIsNone(youtube_piped._validated_api_url(value))
+
+    def test_media_url_is_allowed_when_it_matches_response_proxy_url(self):
+        with patch("youtube_piped._assert_public_https_url", return_value=True):
+            self.assertTrue(
+                youtube_piped._media_host_is_from_instance(
+                    "https://media-cdn.example.net/audio?token=secret",
+                    "https://api.piped.example.org",
+                    "https://media-cdn.example.net",
+                )
+            )
 
     def test_media_url_is_rejected_when_it_does_not_match_response_proxy_url(self):
         self.assertFalse(
@@ -99,6 +124,7 @@ class PipedMediaValidationTests(unittest.TestCase):
         with (
             patch("youtube_piped._api_urls", return_value=[api_base]),
             patch("youtube_piped._request_json", return_value=payload),
+            patch("youtube_piped._assert_public_https_url", return_value=True),
         ):
             stream = youtube_piped.get_audio_stream(
                 "https://www.youtube.com/watch?v=AbCdEf12345"

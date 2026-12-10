@@ -49,6 +49,13 @@ class YtDlpCookieAuthenticationTests(unittest.TestCase):
             )
         )
 
+    def test_session_auth_cookies_with_zero_expiry_are_active(self):
+        self.assertTrue(
+            has_ytdlp_auth_cookies(
+                [cookie("LOGIN_INFO", expires=0), cookie("SAPISID", expires=0)]
+            )
+        )
+
     def test_expired_auth_cookies_are_not_authenticated(self):
         self.assertFalse(
             has_ytdlp_auth_cookies(

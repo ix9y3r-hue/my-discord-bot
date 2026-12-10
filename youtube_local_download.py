@@ -53,6 +53,15 @@ def download_youtube_audio(
         import yt_dlp  # Imported lazily so this helper can be unit-tested alone.
         ydl_factory = yt_dlp.YoutubeDL
 
+    try:
+        max_duration = max(60, int(os.getenv("YOUTUBE_MAX_DURATION_SECONDS", "7200")))
+    except (TypeError, ValueError):
+        max_duration = 7200
+    try:
+        max_filesize = max(5, int(os.getenv("YOUTUBE_MAX_FILESIZE_MB", "100"))) * 1024 * 1024
+    except (TypeError, ValueError):
+        max_filesize = 100 * 1024 * 1024
+
     work_dir = tempfile.mkdtemp(prefix="discord-youtube-")
     options = dict(ydl_options or {})
     options.update(
@@ -62,6 +71,7 @@ def download_youtube_audio(
             "overwrites": True,
             "continuedl": False,
             "nopart": True,
+            "max_filesize": max_filesize,
         }
     )
 
@@ -73,6 +83,17 @@ def download_youtube_audio(
         raw_info = ydl.extract_info(url, download=False, process=False)
         if not isinstance(raw_info, dict):
             raise RuntimeError("yt-dlp returned no video information")
+
+        duration = raw_info.get("duration")
+        if isinstance(duration, (int, float)) and duration > max_duration:
+            raise ValueError(
+                f"Video duration exceeds the configured limit of {max_duration} seconds"
+            )
+        estimated_size = raw_info.get("filesize") or raw_info.get("filesize_approx")
+        if isinstance(estimated_size, (int, float)) and estimated_size > max_filesize:
+            raise ValueError(
+                f"Video size exceeds the configured limit of {max_filesize} bytes"
+            )
 
         live_status = str(raw_info.get("live_status") or "").lower()
         if raw_info.get("is_live") is True or live_status == "is_live":
