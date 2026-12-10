@@ -404,6 +404,28 @@ async def run_youtube_cookie_check() -> dict[str, Any]:
 async def graceful_shutdown(signum: int) -> None:
     logger.warning("Received signal %s; shutting down gracefully", signum)
     try:
+        # Stop voice players first so FFmpeg releases any open local media files.
+        for guild in list(bot.guilds):
+            voice_client = guild.voice_client
+            if voice_client is not None:
+                try:
+                    if voice_client.is_playing() or voice_client.is_paused():
+                        voice_client.stop()
+                    if voice_client.is_connected():
+                        await voice_client.disconnect(force=True)
+                except discord.DiscordException:
+                    logger.exception("Could not disconnect voice client in guild %s", guild.id)
+
+        # The after-play callback normally handles this; repeat cleanup here as
+        # a final safeguard for SIGTERM during a deployment or container stop.
+        for track in list(now_playing.values()):
+            cleanup_local_download(track.pop("local_media_dir", None))
+            track.pop("local_media_file", None)
+        for queued_tracks in list(queues.values()):
+            for track, _channel in queued_tracks:
+                cleanup_local_download(track.pop("local_media_dir", None))
+                track.pop("local_media_file", None)
+
         await bot.close()
     except Exception:
         logger.exception("Error while closing the bot gracefully")
