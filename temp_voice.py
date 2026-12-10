@@ -24,29 +24,30 @@ _KNOCK_COOLDOWN_SECONDS = 60
 _knock_cooldowns: dict[int, float] = {}
 
 
-def _load_config() -> dict[int, dict[str, int]]:
+def _load_config() -> dict[int, dict[str, Any]]:
     try:
         with CONFIG_FILE.open("r", encoding="utf-8") as file:
             raw = json.load(file)
         return {
             int(guild_id): {
                 **{
-                key: int(value)
-                for key, value in data.items()
-                if key in {"generator_channel_id", "category_id"} and value
-            },
-            "temporary_channel_ids": [
-                int(channel_id) for channel_id in data.get("temporary_channel_ids", [])
-                if str(channel_id).isdigit()
-            ],
+                    key: int(value)
+                    for key, value in data.items()
+                    if key in {"generator_channel_id", "category_id"} and value
+                },
+                "temporary_channel_ids": [
+                    int(channel_id)
+                    for channel_id in data.get("temporary_channel_ids", [])
+                    if str(channel_id).isdigit()
+                ],
+            }
             for guild_id, data in raw.items()
             if isinstance(data, dict)
         }
     except (OSError, ValueError, TypeError):
         return {}
 
-
-def _save_config(config: dict[int, dict[str, int]]) -> None:
+def _save_config(config: dict[int, dict[str, Any]]) -> None:
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     temporary = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
     with temporary.open("w", encoding="utf-8") as file:
@@ -243,11 +244,14 @@ class TemporaryVoice(commands.Cog):
             if settings is None:
                 continue
             raw_ids = settings.get("temporary_channel_ids", [])
-            valid_ids = {
-                int(channel_id) for channel_id in raw_ids
-                if str(channel_id).isdigit()
-                and isinstance(guild.get_channel(int(channel_id)), discord.VoiceChannel)
+            configured_ids = {
+                int(channel_id) for channel_id in raw_ids if str(channel_id).isdigit()
             }
+            valid_ids = {
+                channel_id for channel_id in configured_ids
+                if isinstance(guild.get_channel(channel_id), discord.VoiceChannel)
+            }
+            self.temporary_channel_ids.difference_update(configured_ids - valid_ids)
             settings["temporary_channel_ids"] = sorted(valid_ids)
             self.temporary_channel_ids.update(valid_ids)
         try:
