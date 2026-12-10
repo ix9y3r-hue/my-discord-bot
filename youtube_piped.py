@@ -6,12 +6,16 @@ cookies or Discord credentials are ever sent to Piped.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
+import random
 import re
+import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -30,6 +34,7 @@ INSTANCE_REGISTRY_URL = (
     "main/content/docs/public-instances/index.md"
 )
 INSTANCE_CACHE_TTL = 6 * 60 * 60
+INSTANCE_FAILURE_CACHE_TTL = 5 * 60
 MAX_SEARCH_INSTANCES = 5
 MAX_STREAM_INSTANCES = 3
 try:
