@@ -207,14 +207,21 @@ def _error_kind(exc: BaseException) -> str:
 def extract_video_id(value: str) -> str | None:
     """Extract an 11-character YouTube video ID from a supported URL."""
     value = str(value or "").strip()
-    if VIDEO_ID_RE.fullmatch(value):
-        return value
     try:
         parsed = urllib.parse.urlparse(value)
     except ValueError:
         return None
 
     host = (parsed.hostname or "").lower()
+    is_youtube_host = (
+        host == "youtu.be"
+        or host.endswith(".youtu.be")
+        or host == "youtube.com"
+        or host.endswith(".youtube.com")
+    )
+    if parsed.scheme not in {"https", "http"} or not is_youtube_host:
+        return None
+
     video_id = ""
     if host == "youtu.be" or host.endswith(".youtu.be"):
         video_id = parsed.path.strip("/").split("/", 1)[0]
@@ -230,6 +237,12 @@ def extract_video_id(value: str) -> str | None:
                         break
 
     return video_id if VIDEO_ID_RE.fullmatch(video_id) else None
+
+
+def _extract_video_id_value(value: str) -> str | None:
+    """Accept a bare ID only when it came from a structured Piped result."""
+    value = str(value or "").strip()
+    return value if VIDEO_ID_RE.fullmatch(value) else extract_video_id(value)
 
 
 def _api_urls(
