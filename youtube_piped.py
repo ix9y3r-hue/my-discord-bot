@@ -427,6 +427,7 @@ def get_audio_stream(
         )
         return None
 
+    saw_transient_failure = False
     for api_base in _api_urls(preferred_api, require_cdn=True):
         try:
             payload = _request_json(api_base, f"/streams/{video_id}")
@@ -490,18 +491,20 @@ def get_audio_stream(
                 "api_base": api_base,
             }
         except Exception as exc:
+            if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (400, 404, 410):
+                saw_transient_failure = True
             logger.warning(
                 "Piped stream request failed (api_host=%s, error=%s)",
                 _url_host(api_base),
                 _error_kind(exc),
             )
-    global _STREAM_FAILURE_UNTIL
-    with _STREAM_FAILURE_LOCK:
-        _STREAM_FAILURE_UNTIL = time.monotonic() + STREAM_FAILURE_COOLDOWN_SECONDS
-    logger.warning(
-        "Piped stream failed for video_id=%s on all eligible CDN instances; "
-        "cooling down for %ss",
-        video_id,
-        STREAM_FAILURE_COOLDOWN_SECONDS,
-    )
+    if saw_transient_failure:
+        global _STREAM_FAILURE_UNTIL
+        with _STREAM_FAILURE_LOCK:
+            _STREAM_FAILURE_UNTIL = time.monotonic() + STREAM_FAILURE_COOLDOWN_SECONDS
+        logger.warning(
+            "Piped infrastructure failed for video_id=%s; cooling down for %ss",
+            video_id,
+            STREAM_FAILURE_COOLDOWN_SECONDS,
+        )
     return None
