@@ -81,11 +81,12 @@ def _validated_api_url(candidate: str) -> str | None:
     try:
         host = parsed.hostname.encode("idna").decode("ascii").lower()
         port = f":{parsed.port}" if parsed.port else ""
+    except (UnicodeError, ValueError):
+        return None
+    try:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
-    except UnicodeError:
-        return None
     if address is not None and not address.is_global:
         return None
     if host in {"localhost", "metadata.google.internal"} or host.endswith(
