@@ -22,7 +22,8 @@ RUN deno --version
 # It runs locally inside this container; no public token server is exposed.
 RUN git clone --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /root/bgutil-ytdlp-pot-provider \
     && cd /root/bgutil-ytdlp-pot-provider/server \
-    && deno install --allow-scripts=npm:canvas --frozen
+    && (deno install --allow-scripts=npm:canvas --frozen 2>/dev/null \
+        || deno install --allow-scripts=npm:canvas)
 
 RUN mkdir -p /data
 
