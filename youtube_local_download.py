@@ -106,6 +106,24 @@ def download_youtube_audio(
             work_dir = ""
             return result
 
+        # First resolve the selected format without downloading the media.
+        # FFmpeg can start immediately when yt-dlp supplies a usable direct URL
+        # together with the headers required by that URL.
+        info = ydl.process_ie_result(raw_info, download=False)
+        if (
+            isinstance(info, dict)
+            and isinstance(info.get("url"), str)
+            and info.get("url", "").startswith(("https://", "http://"))
+            and isinstance(info.get("http_headers"), dict)
+        ):
+            result = dict(info)
+            result.update({"local_file": False, "stream_url": True})
+            shutil.rmtree(work_dir, ignore_errors=True)
+            work_dir = ""
+            return result
+
+        # Keep the previous local-download path only as a compatibility fallback
+        # for extractors that do not expose a usable direct stream URL.
         info = ydl.process_ie_result(raw_info, download=True)
         if not isinstance(info, dict):
             raise RuntimeError("yt-dlp did not return downloaded audio information")

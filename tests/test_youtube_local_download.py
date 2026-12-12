@@ -20,12 +20,9 @@ class FakeYoutubeDL:
         return {"id": "video123", "title": "Test audio"}
 
     def process_ie_result(self, info, download=True):
+        self.download_calls.append(("process_ie_result", download))
         if not download:
-            return {
-                **info,
-                "url": "https://example.test/live.m3u8",
-                "http_headers": {"User-Agent": "test-agent"},
-            }
+            return info
         if not self.produce_file:
             return info
         output = self.options["outtmpl"].replace("%(id)s", "video123").replace("%(ext)s", "webm")
@@ -59,7 +56,9 @@ class YoutubeLocalDownloadTests(unittest.TestCase):
             self.assertTrue(os.path.isabs(result["url"]))
             self.assertEqual(Path(result["url"]).read_bytes(), b"test-audio")
             self.assertEqual(instances[0].download_calls, [
-                ("https://www.youtube.com/watch?v=AbCdEf12345", False, False)
+                ("https://www.youtube.com/watch?v=AbCdEf12345", False, False),
+                ("process_ie_result", False),
+                ("process_ie_result", True),
             ])
             self.assertEqual(instances[0].options["cookiefile"], "/private/cookies.txt")
             self.assertEqual(instances[0].options["js_runtimes"], {"deno": {}})
@@ -70,6 +69,36 @@ class YoutubeLocalDownloadTests(unittest.TestCase):
             cleanup_local_download(result["local_media_dir"])
 
         self.assertFalse(os.path.exists(result["local_media_dir"]))
+
+    def test_non_live_returns_stream_url_without_downloading(self):
+        class FakeStreamingYoutubeDL(FakeYoutubeDL):
+            def process_ie_result(self, info, download=True):
+                self.download_calls.append(("process_ie_result", download))
+                if download:
+                    raise AssertionError("stream-capable result must not be downloaded")
+                return {
+                    **info,
+                    "url": "https://example.test/audio.webm",
+                    "http_headers": {"User-Agent": "test-agent"},
+                }
+
+        instances = []
+
+        def factory(options):
+            instance = FakeStreamingYoutubeDL(options)
+            instances.append(instance)
+            return instance
+
+        result = download_youtube_audio(
+            "https://www.youtube.com/watch?v=AbCdEf12345",
+            ydl_factory=factory,
+        )
+        self.assertEqual(result["url"], "https://example.test/audio.webm")
+        self.assertEqual(result["http_headers"], {"User-Agent": "test-agent"})
+        self.assertFalse(result["local_file"])
+        self.assertTrue(result["stream_url"])
+        self.assertNotIn(("process_ie_result", True), instances[0].download_calls)
+        self.assertTrue(instances[0].closed)
 
     def test_duration_limit_rejects_long_video_before_download(self):
         class LongYoutubeDL(FakeYoutubeDL):
@@ -112,6 +141,7 @@ class YoutubeLocalDownloadTests(unittest.TestCase):
 
             def process_ie_result(self, info, download=True):
                 self.assertion_download = download
+                self.download_calls.append(("process_ie_result", download))
                 return {
                     **info,
                     "url": "https://example.test/live.m3u8",
