@@ -7,6 +7,7 @@ receive a private temporary voice channel, which is deleted when empty.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -131,7 +132,7 @@ class TemporaryVoice(commands.Cog):
                 ),
             }
             try:
-                _save_config(self.config)
+                await asyncio.to_thread(_save_config, self.config)
             except OSError:
                 if previous_config is None:
                     self.config.pop(guild.id, None)
@@ -255,7 +256,7 @@ class TemporaryVoice(commands.Cog):
             settings["temporary_channel_ids"] = sorted(valid_ids)
             self.temporary_channel_ids.update(valid_ids)
         try:
-            _save_config(self.config)
+            await asyncio.to_thread(_save_config, self.config)
         except OSError:
             logger.exception("Could not persist recovered temporary-room IDs")
 
@@ -330,7 +331,7 @@ class TemporaryVoice(commands.Cog):
                 self.temporary_channel_ids.add(temp_channel.id)
                 settings.setdefault("temporary_channel_ids", []).append(temp_channel.id)
                 try:
-                    _save_config(self.config)
+                    await asyncio.to_thread(_save_config, self.config)
                     await member.move_to(temp_channel, reason="نقل العضو إلى رومه المؤقت")
                 except (discord.Forbidden, discord.HTTPException, OSError):
                     # Roll back the channel if its owner cannot be moved into it.
@@ -340,7 +341,7 @@ class TemporaryVoice(commands.Cog):
                         if int(value) != temp_channel.id
                     ]
                     try:
-                        _save_config(self.config)
+                        await asyncio.to_thread(_save_config, self.config)
                     except OSError:
                         logger.exception("Could not persist temporary-room rollback")
                     try:
@@ -375,7 +376,7 @@ class TemporaryVoice(commands.Cog):
                             if int(value) != before.channel.id
                         ]
                         try:
-                            _save_config(self.config)
+                            await asyncio.to_thread(_save_config, self.config)
                         except OSError:
                             logger.exception("Could not persist temporary-room cleanup")
 
