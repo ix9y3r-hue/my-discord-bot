@@ -5,6 +5,12 @@ import youtube_piped
 
 
 class PipedInstanceRegistryTests(unittest.TestCase):
+    def setUp(self):
+        youtube_piped._reset_stream_failure_cooldown()
+
+    def tearDown(self):
+        youtube_piped._reset_stream_failure_cooldown()
+
     def test_registry_parser_returns_valid_api_urls_and_cdn_flags(self):
         registry = """
 | Instance Name | Instance API URL | Instance Location(s) | CDN | Registered Users |
@@ -54,6 +60,12 @@ privacy.com.de | https://piped-api.privacy.com.de | DE | No | badge
 
 
 class PipedMediaValidationTests(unittest.TestCase):
+    def setUp(self):
+        youtube_piped._reset_stream_failure_cooldown()
+
+    def tearDown(self):
+        youtube_piped._reset_stream_failure_cooldown()
+
     def test_video_id_requires_a_real_youtube_host(self):
         self.assertIsNone(youtube_piped.extract_video_id("Radioactive"))
         self.assertIsNone(
