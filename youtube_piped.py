@@ -38,26 +38,24 @@ INSTANCE_CACHE_TTL = 6 * 60 * 60
 INSTANCE_FAILURE_CACHE_TTL = 5 * 60
 MAX_SEARCH_INSTANCES = 5
 MAX_STREAM_INSTANCES = 3
-try:
-    STREAM_FAILURE_COOLDOWN_SECONDS = max(
-        30, min(900, int(os.getenv("PIPED_STREAM_FAILURE_COOLDOWN", "300")))
-    )
-except (TypeError, ValueError):
-    STREAM_FAILURE_COOLDOWN_SECONDS = 300
-_STREAM_FAILURE_UNTIL = 0.0
-_STREAM_FAILURE_LOCK = threading.Lock()
-_INSTANCE_CACHE_LOCK = threading.Lock()
+_HOST_FAILURE_UNTIL: dict[str, float] = {}
+_HOST_FAILURE_LOCK = threading.Lock()
 
 
-def _stream_failure_cooldown_remaining() -> int:
-    with _STREAM_FAILURE_LOCK:
-        return max(0, int(_STREAM_FAILURE_UNTIL - time.monotonic()))
+def _host_cooldown_remaining(host: str) -> int:
+    with _HOST_FAILURE_LOCK:
+        return max(0, int(_HOST_FAILURE_UNTIL.get(host, 0.0) - time.monotonic()))
+
+
+def _mark_host_failure(host: str, seconds: int = 60) -> None:
+    with _HOST_FAILURE_LOCK:
+        _HOST_FAILURE_UNTIL[host] = time.monotonic() + seconds
 
 
 def _reset_stream_failure_cooldown() -> None:
-    global _STREAM_FAILURE_UNTIL
-    with _STREAM_FAILURE_LOCK:
-        _STREAM_FAILURE_UNTIL = 0.0
+    """Clear per-host cooldown state; retained for test isolation."""
+    with _HOST_FAILURE_LOCK:
+        _HOST_FAILURE_UNTIL.clear()
 
 _INSTANCE_CACHE: list[tuple[str, bool]] = []
 _INSTANCE_CACHE_AT = 0.0
@@ -340,7 +338,7 @@ def _request_json(api_base: str, path: str, params: dict[str, str] | None = None
 
 
 def search_video(query: str) -> dict[str, Any] | None:
-    """Search up to three Piped instances concurrently and return a video result."""
+    """Search up to three Piped instances concurrently with a hard 6-second wait."""
     query = str(query or "").strip()
     if not query or len(query) > 300:
         return None
@@ -364,51 +362,52 @@ def search_video(query: str) -> dict[str, Any] | None:
     if not instances:
         return None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+    try:
         futures = [ex.submit(_try_search, base, query) for base in instances]
-        try:
-            completed = concurrent.futures.as_completed(futures, timeout=6)
-            for fut in completed:
-                try:
-                    api_base, payload = fut.result()
-                except Exception:
+        done, pending = concurrent.futures.wait(futures, timeout=6)
+        for fut in done:
+            try:
+                api_base, payload = fut.result()
+            except Exception:
+                continue
+            if not payload:
+                continue
+            items = payload.get("items", []) if isinstance(payload, dict) else []
+            if not isinstance(items, list):
+                logger.warning(
+                    "Piped search response has invalid schema (api_host=%s)",
+                    _url_host(api_base),
+                )
+                continue
+            for item in items:
+                if not isinstance(item, dict):
                     continue
-                if not payload:
+                if item.get("type") not in (None, "stream"):
                     continue
-                items = payload.get("items", []) if isinstance(payload, dict) else []
-                if not isinstance(items, list):
-                    logger.warning(
-                        "Piped search response has invalid schema (api_host=%s)",
-                        _url_host(api_base),
-                    )
+                video_id = (
+                    extract_video_id(str(item.get("url") or ""))
+                    or _extract_video_id_value(str(item.get("id") or ""))
+                    or _extract_video_id_value(str(item.get("videoId") or ""))
+                )
+                if not video_id:
                     continue
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    if item.get("type") not in (None, "stream"):
-                        continue
-                    video_id = (
-                        extract_video_id(str(item.get("url") or ""))
-                        or _extract_video_id_value(str(item.get("id") or ""))
-                        or _extract_video_id_value(str(item.get("videoId") or ""))
-                    )
-                    if not video_id:
-                        continue
-                    return {
-                        "video_id": video_id,
-                        "webpage": f"https://www.youtube.com/watch?v={video_id}",
-                        "title": str(item.get("title") or query),
-                        "thumbnail": str(item.get("thumbnail") or ""),
-                        "duration": item.get("duration"),
-                        "uploader": str(item.get("uploader") or ""),
-                        "api_base": api_base,
-                    }
-        except concurrent.futures.TimeoutError:
+                return {
+                    "video_id": video_id,
+                    "webpage": f"https://www.youtube.com/watch?v={video_id}",
+                    "title": str(item.get("title") or query),
+                    "thumbnail": str(item.get("thumbnail") or ""),
+                    "duration": item.get("duration"),
+                    "uploader": str(item.get("uploader") or ""),
+                    "api_base": api_base,
+                }
+        if pending:
             logger.warning("Piped parallel search exceeded the 6-second deadline")
+    finally:
+        ex.shutdown(wait=False)
 
     logger.info("Piped title search found no usable video")
     return None
-
 
 def _media_host_is_from_instance(
     media_url: str,
@@ -467,16 +466,17 @@ def get_audio_stream(
     if not video_id:
         return None
 
-    cooldown_remaining = _stream_failure_cooldown_remaining()
-    if cooldown_remaining:
-        logger.info(
-            "Piped stream fallback is cooling down after failed instances (%ss remaining)",
-            cooldown_remaining,
-        )
-        return None
-
     saw_transient_failure = False
     for api_base in _api_urls(preferred_api, require_cdn=True):
+        host = _url_host(api_base)
+        remaining = _host_cooldown_remaining(host)
+        if remaining > 0:
+            logger.info(
+                "Skipping Piped host during cooldown (api_host=%s, %ss remaining)",
+                host,
+                remaining,
+            )
+            continue
         try:
             payload = _request_json(api_base, f"/streams/{video_id}")
             if not isinstance(payload, dict):
@@ -528,7 +528,6 @@ def get_audio_stream(
                 )
                 continue
             _, selected = max(candidates, key=lambda entry: entry[0])
-            _reset_stream_failure_cooldown()
             return {
                 "url": selected["url"],
                 "http_headers": {"User-Agent": USER_AGENT},
@@ -541,18 +540,10 @@ def get_audio_stream(
         except Exception as exc:
             if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (400, 404, 410):
                 saw_transient_failure = True
+                _mark_host_failure(host, 60)
             logger.warning(
                 "Piped stream request failed (api_host=%s, error=%s)",
-                _url_host(api_base),
+                host,
                 _error_kind(exc),
             )
-    if saw_transient_failure:
-        global _STREAM_FAILURE_UNTIL
-        with _STREAM_FAILURE_LOCK:
-            _STREAM_FAILURE_UNTIL = time.monotonic() + STREAM_FAILURE_COOLDOWN_SECONDS
-        logger.warning(
-            "Piped infrastructure failed for video_id=%s; cooling down for %ss",
-            video_id,
-            STREAM_FAILURE_COOLDOWN_SECONDS,
-        )
     return None

@@ -3103,8 +3103,9 @@ def keep_alive() -> None:
     app = Flask(__name__)
 
     @app.route("/")
-    def home() -> str:
-        return "I'm alive"
+    @app.route("/health")
+    def home() -> dict[str, bool]:
+        return {"ok": True}
 
     port = int(os.getenv("PORT", "8080"))
     ensure_single_instance(port)

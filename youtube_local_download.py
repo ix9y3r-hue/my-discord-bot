@@ -110,17 +110,20 @@ def download_youtube_audio(
         # FFmpeg can start immediately when yt-dlp supplies a usable direct URL
         # together with the headers required by that URL.
         info = ydl.process_ie_result(raw_info, download=False)
-        if (
-            isinstance(info, dict)
-            and isinstance(info.get("url"), str)
-            and info.get("url", "").startswith(("https://", "http://"))
-            and isinstance(info.get("http_headers"), dict)
-        ):
-            result = dict(info)
-            result.update({"local_file": False, "stream_url": True})
-            shutil.rmtree(work_dir, ignore_errors=True)
-            work_dir = ""
-            return result
+        if isinstance(info, dict):
+            stream_url = info.get("url")
+            if isinstance(stream_url, str) and stream_url.startswith(("https://", "http://")):
+                result = dict(info)
+                result.update({
+                    "local_file": False,
+                    "stream_url": True,
+                    "http_headers": info.get("http_headers") or {
+                        "User-Agent": "Mozilla/5.0 (compatible; DiscordMusicBot/1.0)"
+                    },
+                })
+                shutil.rmtree(work_dir, ignore_errors=True)
+                work_dir = ""
+                return result
 
         # Keep the previous local-download path only as a compatibility fallback
         # for extractors that do not expose a usable direct stream URL.

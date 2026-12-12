@@ -1,6 +1,12 @@
 __pycache__/
+*.pyc
 .git/
+.github/
 .venv/
 venv/
 .env
 voice_state.json
+tests/
+docs/
+*.md
+!README.md
