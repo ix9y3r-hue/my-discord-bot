@@ -770,13 +770,22 @@ class TempVoicePanel(discord.ui.View):
     @discord.ui.button(label="حذف الروم", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id="tempvoice:delete", row=3)
     async def delete_room(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         c = await _room_or_reply(interaction)
-        if not c: return
+        if not c:
+            return
         await interaction.response.send_message("جارٍ حذف رومك المؤقت.", ephemeral=True)
+        cog = interaction.client.get_cog("TemporaryVoice")
+        if cog:
+            cog.temporary_channel_ids.discard(c.id)
+            settings = cog.config.get(interaction.guild_id)
+            if settings:
+                settings["temporary_channel_ids"] = [
+                    v for v in settings.get("temporary_channel_ids", []) if int(v) != c.id
+                ]
+                await asyncio.to_thread(_save_config, cog.config)
         try:
-            cog = interaction.client.get_cog("TemporaryVoice")
-            if cog: cog.temporary_channel_ids.discard(c.id)
             await c.delete(reason=f"حذف الروم بواسطة {interaction.user}")
-        except discord.HTTPException: logger.exception("Could not delete temporary room %s", c.id)
+        except discord.HTTPException:
+            logger.exception("Could not delete temporary room %s", c.id)
 
     @discord.ui.button(label="إعادة ضبط", emoji="🔄", style=discord.ButtonStyle.secondary, custom_id="tempvoice:reset", row=3)
     async def reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
