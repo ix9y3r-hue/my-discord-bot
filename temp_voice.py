@@ -750,17 +750,26 @@ class TempVoicePanel(discord.ui.View):
         ):
             await _reply(interaction, "المالك الحالي موجود في الروم؛ لا يمكن استلام الملكية الآن.")
             return
-        if owner and owner.id != member.id:
-            old_overwrite = c.overwrites_for(owner)
-            old_overwrite.manage_channels = False
-            old_overwrite.move_members = False
-            await c.set_permissions(owner, overwrite=old_overwrite, reason="استلام روم مالكه السابق غير موجود")
-        ow = c.overwrites_for(member)
-        ow.view_channel = True; ow.connect = True; ow.manage_channels = True; ow.move_members = True
         try:
+            if owner and owner.id != member.id:
+                old_overwrite = c.overwrites_for(owner)
+                old_overwrite.manage_channels = False
+                old_overwrite.move_members = False
+                await c.set_permissions(
+                    owner, overwrite=old_overwrite,
+                    reason="استلام روم مالكه السابق غير موجود",
+                )
+            ow = c.overwrites_for(member)
+            ow.view_channel = True
+            ow.connect = True
+            ow.manage_channels = True
+            ow.move_members = True
             await c.set_permissions(member, overwrite=ow)
             await _reply(interaction, "أصبحت مالك الروم.")
+        except discord.Forbidden:
+            await _reply(interaction, "البوت ما عنده صلاحية كافية.")
         except discord.HTTPException:
+            logger.exception("Claim failed for channel %s", c.id)
             await _reply(interaction, "تعذر استلام الملكية.")
 
     @discord.ui.button(label="نقل الملكية", emoji="🔁", style=discord.ButtonStyle.secondary, custom_id="tempvoice:transfer", row=3)
@@ -781,7 +790,10 @@ class TempVoicePanel(discord.ui.View):
                 settings["temporary_channel_ids"] = [
                     v for v in settings.get("temporary_channel_ids", []) if int(v) != c.id
                 ]
-                await asyncio.to_thread(_save_config, cog.config)
+                try:
+                    await asyncio.to_thread(_save_config, cog.config)
+                except OSError:
+                    logger.exception("Could not persist temporary-room deletion state")
         try:
             await c.delete(reason=f"حذف الروم بواسطة {interaction.user}")
         except discord.HTTPException:
