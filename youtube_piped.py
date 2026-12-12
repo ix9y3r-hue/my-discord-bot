@@ -216,6 +216,8 @@ def _instance_records() -> list[tuple[str, bool]]:
             )
             records = [(url, True) for url in DEFAULT_API_URLS]
             cache_ttl = INSTANCE_FAILURE_CACHE_TTL
+        records = list(records)
+        random.shuffle(records)
         _INSTANCE_CACHE = records
         _INSTANCE_CACHE_AT = now - max(0, INSTANCE_CACHE_TTL - cache_ttl)
         return list(records)
@@ -301,10 +303,7 @@ def _api_urls(
     urls = list(dict.fromkeys(url for url, _cdn in records))
     if preferred_url and preferred_url in urls:
         urls.remove(preferred_url)
-        random.shuffle(urls)
         urls.insert(0, preferred_url)
-    else:
-        random.shuffle(urls)
 
     limit = MAX_STREAM_INSTANCES if require_cdn else MAX_SEARCH_INSTANCES
     result = urls[:limit]
