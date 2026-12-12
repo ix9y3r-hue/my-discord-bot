@@ -97,25 +97,52 @@ def _validated_api_url(candidate: str) -> str | None:
     return f"https://{host}{port}"
 
 
+_DNS_CACHE: dict[str, tuple[bool, float]] = {}
+_DNS_CACHE_LOCK = threading.Lock()
+_DNS_CACHE_TTL = 300
+
+
 def _host_resolves_publicly(host: str) -> bool:
     """Reject private, loopback, link-local and reserved DNS targets."""
+    now = time.monotonic()
+    with _DNS_CACHE_LOCK:
+        cached = _DNS_CACHE.get(host)
+        if cached and now - cached[1] < _DNS_CACHE_TTL:
+            return cached[0]
+
     try:
         literal = ipaddress.ip_address(host)
-        return literal.is_global
     except ValueError:
-        pass
+        literal = None
+    if literal is not None:
+        result = literal.is_global
+        with _DNS_CACHE_LOCK:
+            _DNS_CACHE[host] = (result, now)
+        return result
+
     if host in {"localhost", "metadata.google.internal"} or host.endswith(
         (".localhost", ".local", ".internal", ".lan")
     ):
-        return False
+        result = False
+        with _DNS_CACHE_LOCK:
+            _DNS_CACHE[host] = (result, now)
+        return result
+
     try:
         addresses = {
             ipaddress.ip_address(item[4][0])
             for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
         }
     except (OSError, ValueError):
+        # DNS failures can be transient; do not cache them as permanent denials.
         return False
-    return bool(addresses) and all(address.is_global for address in addresses)
+
+    if not addresses:
+        return False
+    result = all(address.is_global for address in addresses)
+    with _DNS_CACHE_LOCK:
+        _DNS_CACHE[host] = (result, now)
+    return result
 
 
 def _assert_public_https_url(value: str) -> bool:
