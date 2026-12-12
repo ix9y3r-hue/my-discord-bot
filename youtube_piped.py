@@ -6,6 +6,7 @@ cookies or Discord credentials are ever sent to Piped.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import ipaddress
 import json
 import logging
@@ -313,52 +314,72 @@ def _request_json(api_base: str, path: str, params: dict[str, str] | None = None
 
 
 def search_video(query: str) -> dict[str, Any] | None:
-    """Search a Piped instance and return the first YouTube video result."""
+    """Search up to three Piped instances concurrently and return a video result."""
     query = str(query or "").strip()
     if not query or len(query) > 300:
         return None
 
-    for api_base in _api_urls():
+    def _try_search(base: str, search_query: str) -> tuple[str, Any]:
         try:
-            payload = _request_json(
-                api_base,
+            return base, _request_json(
+                base,
                 "/search",
-                {"q": query, "filter": "videos"},
+                {"q": search_query, "filter": "videos"},
             )
-            items = payload.get("items", []) if isinstance(payload, dict) else []
-            if not isinstance(items, list):
-                logger.warning(
-                    "Piped search response has invalid schema (api_host=%s)",
-                    _url_host(api_base),
-                )
-                continue
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("type") not in (None, "stream"):
-                    continue
-                video_id = (
-                    extract_video_id(str(item.get("url") or ""))
-                    or _extract_video_id_value(str(item.get("id") or ""))
-                    or _extract_video_id_value(str(item.get("videoId") or ""))
-                )
-                if not video_id:
-                    continue
-                return {
-                    "video_id": video_id,
-                    "webpage": f"https://www.youtube.com/watch?v={video_id}",
-                    "title": str(item.get("title") or query),
-                    "thumbnail": str(item.get("thumbnail") or ""),
-                    "duration": item.get("duration"),
-                    "uploader": str(item.get("uploader") or ""),
-                    "api_base": api_base,
-                }
         except Exception as exc:
             logger.warning(
                 "Piped search request failed (api_host=%s, error=%s)",
-                _url_host(api_base),
+                _url_host(base),
                 _error_kind(exc),
             )
+            return base, None
+
+    instances = _api_urls()[:3]
+    if not instances:
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        futures = [ex.submit(_try_search, base, query) for base in instances]
+        try:
+            completed = concurrent.futures.as_completed(futures, timeout=6)
+            for fut in completed:
+                try:
+                    api_base, payload = fut.result()
+                except Exception:
+                    continue
+                if not payload:
+                    continue
+                items = payload.get("items", []) if isinstance(payload, dict) else []
+                if not isinstance(items, list):
+                    logger.warning(
+                        "Piped search response has invalid schema (api_host=%s)",
+                        _url_host(api_base),
+                    )
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("type") not in (None, "stream"):
+                        continue
+                    video_id = (
+                        extract_video_id(str(item.get("url") or ""))
+                        or _extract_video_id_value(str(item.get("id") or ""))
+                        or _extract_video_id_value(str(item.get("videoId") or ""))
+                    )
+                    if not video_id:
+                        continue
+                    return {
+                        "video_id": video_id,
+                        "webpage": f"https://www.youtube.com/watch?v={video_id}",
+                        "title": str(item.get("title") or query),
+                        "thumbnail": str(item.get("thumbnail") or ""),
+                        "duration": item.get("duration"),
+                        "uploader": str(item.get("uploader") or ""),
+                        "api_base": api_base,
+                    }
+        except concurrent.futures.TimeoutError:
+            logger.warning("Piped parallel search exceeded the 6-second deadline")
+
     logger.info("Piped title search found no usable video")
     return None
 
