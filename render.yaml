@@ -2,10 +2,18 @@ services:
   - type: web
     name: discord-music-bot
     runtime: docker
-    plan: free
-    healthCheckPath: /
+    plan: starter
+    healthCheckPath: /health
     envVars:
       - key: DISCORD_TOKEN
         sync: false
       - key: STATE_FILE
-        value: /tmp/voice_state.json
+        value: /data/voice_state.json
+      - key: TEMP_VOICE_CONFIG_FILE
+        value: /data/temp_voice_config.json
+      - key: BOT_DATA_DIR
+        value: /data
+    disk:
+      name: bot-data
+      mountPath: /data
+      sizeGB: 1
