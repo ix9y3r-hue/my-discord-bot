@@ -1,4 +1,6 @@
 import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
 import time
@@ -53,6 +55,8 @@ class TemporaryVoiceReliabilityTests(unittest.IsolatedAsyncioTestCase):
             max_active = 0
             active_lock = threading.Lock()
 
+            real_dump = json.dump
+
             def checked_dump(*args, **kwargs):
                 nonlocal active, max_active
                 self.assertTrue(temp_voice._CONFIG_LOCK.locked())
@@ -64,12 +68,12 @@ class TemporaryVoiceReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 time.sleep(0.03)
                 with active_lock:
                     active -= 1
-                return __import__("json").dump(*args, **kwargs)
+                return real_dump(*args, **kwargs)
 
             with (
                 patch.object(temp_voice, "CONFIG_FILE", config_path),
                 patch("temp_voice.json.dump", side_effect=checked_dump),
-                __import__("concurrent.futures").futures.ThreadPoolExecutor(max_workers=2) as pool,
+                ThreadPoolExecutor(max_workers=2) as pool,
             ):
                 first = pool.submit(temp_voice._save_config, {1: {"temporary_channel_ids": [10]}})
                 self.assertTrue(first_entered.wait(timeout=2))
