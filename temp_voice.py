@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from discord.ext import commands
 
 logger = logging.getLogger(__name__)
 CONFIG_FILE = Path(os.getenv("TEMP_VOICE_CONFIG_FILE", "temp_voice_config.json"))
+_CONFIG_LOCK = threading.Lock()
 _KNOCK_COOLDOWN_SECONDS = 60
 _knock_cooldowns: dict[int, float] = {}
 
@@ -49,16 +51,17 @@ def _load_config() -> dict[int, dict[str, Any]]:
         return {}
 
 def _save_config(config: dict[int, dict[str, Any]]) -> None:
-    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as file:
-        json.dump(
-            {str(guild_id): data for guild_id, data in config.items()},
-            file,
-            ensure_ascii=False,
-            indent=2,
-        )
-    temporary.replace(CONFIG_FILE)
+    with _CONFIG_LOCK:
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
+        with temporary.open("w", encoding="utf-8") as file:
+            json.dump(
+                {str(guild_id): data for guild_id, data in config.items()},
+                file,
+                ensure_ascii=False,
+                indent=2,
+            )
+        temporary.replace(CONFIG_FILE)
 
 
 class TemporaryVoice(commands.Cog):
@@ -359,15 +362,18 @@ class TemporaryVoice(commands.Cog):
         # Remove an empty temporary channel after the last member leaves.
         if before.channel is not None and before.channel.id in self.temporary_channel_ids:
             if len(before.channel.members) == 0:
+                deleted = False
                 try:
                     await before.channel.delete(reason="حذف الروم المؤقت لأنه أصبح فارغًا")
+                    deleted = True
                 except discord.NotFound:
-                    pass
+                    deleted = True
                 except discord.Forbidden:
                     logger.warning("Cannot delete empty temporary channel %s", before.channel.id)
                 except discord.HTTPException:
                     logger.exception("Failed deleting temporary channel %s", before.channel.id)
-                finally:
+
+                if deleted:
                     self.temporary_channel_ids.discard(before.channel.id)
                     settings = self.config.get(guild.id)
                     if settings is not None:
@@ -754,7 +760,15 @@ class TempVoicePanel(discord.ui.View):
             old_overwrite = c.overwrites_for(owner)
             old_overwrite.manage_channels = False
             old_overwrite.move_members = False
-            await c.set_permissions(owner, overwrite=old_overwrite, reason="استلام روم مالكه السابق غير موجود")
+            try:
+                await c.set_permissions(
+                    owner,
+                    overwrite=old_overwrite,
+                    reason="استلام روم مالكه السابق غير موجود",
+                )
+            except discord.HTTPException:
+                await _reply(interaction, "تعذر استلام الملكية.")
+                return
         ow = c.overwrites_for(member)
         ow.view_channel = True; ow.connect = True; ow.manage_channels = True; ow.move_members = True
         try:
@@ -781,7 +795,10 @@ class TempVoicePanel(discord.ui.View):
                 settings["temporary_channel_ids"] = [
                     v for v in settings.get("temporary_channel_ids", []) if int(v) != c.id
                 ]
-                await asyncio.to_thread(_save_config, cog.config)
+                try:
+                    await asyncio.to_thread(_save_config, cog.config)
+                except OSError:
+                    logger.exception("Could not persist temporary-room deletion")
         try:
             await c.delete(reason=f"حذف الروم بواسطة {interaction.user}")
         except discord.HTTPException:
