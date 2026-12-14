@@ -158,5 +158,56 @@ class PipedMediaValidationTests(unittest.TestCase):
         self.assertNotIn("token=secret", rendered)
 
 
+class PipedSearchRegressionTests(unittest.TestCase):
+    def test_search_accepts_relative_watch_url_and_uploader_name(self):
+        api = "https://pipedapi.example.org"
+        payload = {
+            "items": [{
+                "url": "/watch?v=AbCdEf12345",
+                "type": "stream",
+                "title": "Regression track",
+                "uploaderName": "Uploader Name",
+            }]
+        }
+        with (
+            patch("youtube_piped._api_urls", return_value=[api]),
+            patch("youtube_piped._request_json", return_value=payload),
+        ):
+            result = youtube_piped.search_video("Regression track")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["video_id"], "AbCdEf12345")
+        self.assertEqual(result["uploader"], "Uploader Name")
+
+    def test_search_shuts_executor_down_without_waiting_for_other_instances(self):
+        api = "https://pipedapi.example.org"
+        payload = {"items": [{
+            "url": "/watch?v=AbCdEf12345",
+            "type": "stream",
+            "title": "Fast result",
+        }]}
+        real_executor = youtube_piped.concurrent.futures.ThreadPoolExecutor
+        shutdown_calls = []
+
+        class ExecutorSpy:
+            def __init__(self, *args, **kwargs):
+                self._executor = real_executor(*args, **kwargs)
+
+            def submit(self, *args, **kwargs):
+                return self._executor.submit(*args, **kwargs)
+
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                shutdown_calls.append((wait, cancel_futures))
+                return self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+        with (
+            patch("youtube_piped._api_urls", return_value=[api]),
+            patch("youtube_piped._request_json", return_value=payload),
+            patch("youtube_piped.concurrent.futures.ThreadPoolExecutor", ExecutorSpy),
+        ):
+            result = youtube_piped.search_video("Fast result")
+        self.assertIsNotNone(result)
+        self.assertEqual(shutdown_calls, [(False, True)])
+
+
 if __name__ == "__main__":
     unittest.main()
