@@ -278,6 +278,28 @@ def _extract_video_id_value(value: str) -> str | None:
     return value if VIDEO_ID_RE.fullmatch(value) else extract_video_id(value)
 
 
+def _video_id_from_search_item(item: dict[str, Any]) -> str | None:
+    """Extract a video ID from the URL or structured ID fields in a Piped search item."""
+    raw_url = str(item.get("url") or "")
+    video_id = extract_video_id(raw_url)
+    if video_id:
+        return video_id
+
+    if raw_url.startswith("/watch"):
+        try:
+            parsed = urllib.parse.urlparse(raw_url)
+            candidate = (urllib.parse.parse_qs(parsed.query).get("v") or [""])[0]
+        except ValueError:
+            candidate = ""
+        if VIDEO_ID_RE.fullmatch(candidate):
+            return candidate
+
+    return (
+        _extract_video_id_value(str(item.get("id") or ""))
+        or _extract_video_id_value(str(item.get("videoId") or ""))
+    )
+
+
 def _api_urls(
     preferred: str | None = None,
     *,
@@ -364,8 +386,9 @@ def search_video(query: str) -> dict[str, Any] | None:
     if not instances:
         return None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-        futures = [ex.submit(_try_search, base, query) for base in instances]
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+    try:
+        futures = [executor.submit(_try_search, base, query) for base in instances]
         try:
             completed = concurrent.futures.as_completed(futures, timeout=6)
             for fut in completed:
@@ -387,11 +410,7 @@ def search_video(query: str) -> dict[str, Any] | None:
                         continue
                     if item.get("type") not in (None, "stream"):
                         continue
-                    video_id = (
-                        extract_video_id(str(item.get("url") or ""))
-                        or _extract_video_id_value(str(item.get("id") or ""))
-                        or _extract_video_id_value(str(item.get("videoId") or ""))
-                    )
+                    video_id = _video_id_from_search_item(item)
                     if not video_id:
                         continue
                     return {
@@ -400,11 +419,13 @@ def search_video(query: str) -> dict[str, Any] | None:
                         "title": str(item.get("title") or query),
                         "thumbnail": str(item.get("thumbnail") or ""),
                         "duration": item.get("duration"),
-                        "uploader": str(item.get("uploader") or ""),
+                        "uploader": str(item.get("uploader") or item.get("uploaderName") or ""),
                         "api_base": api_base,
                     }
         except concurrent.futures.TimeoutError:
             logger.warning("Piped parallel search exceeded the 6-second deadline")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     logger.info("Piped title search found no usable video")
     return None
