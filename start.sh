@@ -3,7 +3,7 @@ set -u
 
 BOT_PID=0
 (
-    cd /root/bgutil-ytdlp-pot-provider/server/node_modules
+    cd /root/bgutil-ytdlp-pot-provider/server/node_modules || { echo "PO Token provider directory missing"; exit 1; }
     while :; do
         deno run --allow-env --allow-net --allow-ffi=. --allow-read=. ../src/main.ts --host 127.0.0.1 || true
         echo "PO Token provider exited; restarting in 2 seconds"
