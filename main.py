@@ -707,13 +707,14 @@ def looks_like_youtube_block(error: BaseException) -> bool:
     return any(
         marker in text
         for marker in (
-            "confirm you\u2019re not a bot",
+            "confirm you\\u2019re not a bot",
             "confirm you're not a bot",
             "sign in to confirm",
             "po token",
+            "not a bot",
+            "this content isn't available",
         )
     )
-
 
 def pause_youtube(error: BaseException) -> None:
     global _youtube_blocked_until
@@ -873,7 +874,6 @@ async def find_track(
     last_error: Exception | None = None
     direct_youtube_url = search.startswith(("http://", "https://")) and is_youtube_query(search)
 
-    # "ش س" means SoundCloud-only: never query or inspect YouTube for this request.
     if soundcloud_only and search.startswith(("http://", "https://")):
         if "soundcloud.com" not in search.lower():
             raise ValueError("أمر ش س يشغّل ساوند كلاود فقط. أرسل اسم الأغنية أو رابطًا من ساوند كلاود.")
@@ -881,7 +881,11 @@ async def find_track(
     elif soundcloud_only:
         queries = [f"scsearch1:{search}"]
     else:
-        queries = build_queries(search)
+        if youtube_is_paused():
+            logger.info("YouTube is paused; falling back to SoundCloud search for %s", search)
+            queries = [f"scsearch1:{search}"]
+        else:
+            queries = build_queries(search)
 
     for query in queries:
         try:
@@ -904,13 +908,11 @@ async def find_track(
             track["requested_direct_youtube"] = "true"
         return track
 
-    # SoundCloud-only requests must never fall through to YouTube metadata or search.
     if soundcloud_only:
         if last_error:
             logger.error("SoundCloud-only search failed", exc_info=last_error)
         raise ValueError("ما حصلت الأغنية في ساوند كلاود. جرّب اسمًا أوضح أو رابط ساوند كلاود آخر.")
 
-    # If a direct YouTube link fails, tell the requester and search SoundCloud immediately.
     if direct_youtube_url:
         if status_channel is not None:
             await send_safely(
@@ -924,10 +926,17 @@ async def find_track(
                 logger.info("Direct YouTube URL failed; queued SoundCloud title fallback")
                 return fallback
 
+    try:
+        sc_fallback = await find_named_fallback(search, prefer_soundcloud=True)
+        if sc_fallback:
+            logger.info("All YouTube queries failed; using SoundCloud title fallback")
+            return sc_fallback
+    except Exception:
+        logger.exception("SoundCloud fallback also failed")
+
     if last_error:
         logger.error("All searches failed", exc_info=last_error)
     raise ValueError("ما قدرت أشغل الرابط أو ألقى الأغنية في يوتيوب أو ساوند كلاود. جرّب اسمًا أوضح أو رابطًا آخر.")
-
 
 async def send_safely(channel: discord.abc.Messageable, message: str) -> None:
     try:
@@ -1709,16 +1718,28 @@ async def play_next(guild: discord.Guild) -> None:
             track, requester_channel = queue.pop(0)
             stream: dict[str, Any] | None = None
             try:
-                selected_client = track.get("youtube_client")
-                if selected_client and is_youtube_query(track.get("webpage", "")):
-                    stream = await extract_youtube_info_with_client(
-                        track["webpage"], selected_client
-                    )
-                else:
+                try:
                     stream = await extract_info(
                         track["webpage"],
                         use_youtube_cookies=track.get("requested_direct_youtube") == "true",
                     )
+                except Exception as primary_error:
+                    logger.warning("Primary extraction failed for %s: %s", track.get("title"), primary_error)
+                    if is_youtube_query(track.get("webpage", "")):
+                        for client in YOUTUBE_FALLBACK_CLIENTS:
+                            try:
+                                logger.info("Trying YouTube fallback client: %s", client)
+                                stream = await extract_youtube_info_with_client(
+                                    track["webpage"], client
+                                )
+                                if stream and stream.get("url"):
+                                    logger.info("Fallback client %s succeeded", client)
+                                    break
+                                stream = None
+                            except Exception as client_error:
+                                logger.warning("Client %s also failed: %s", client, client_error)
+                    if not stream:
+                        raise primary_error
                 if not stream or not stream.get("url"):
                     raise ValueError("لم أتمكن من الحصول على رابط البث.")
                 source = build_ffmpeg_source(
@@ -1811,7 +1832,9 @@ async def play_next(guild: discord.Guild) -> None:
                             )
                         continue
 
-                if "sign in to confirm you're not a bot" in error_text or "confirm you're not a bot" in error_text:
+                if "youtube is temporarily paused" in error_text:
+                    reason = "يوتيوب موقوف مؤقتاً بعد تحقق البوت، أنتقل لساوند كلاود."
+                elif "sign in to confirm you're not a bot" in error_text or "confirm you're not a bot" in error_text:
                     reason = "يوتيوب طلب تحققًا من البوت، لذلك سأنتقل إلى البحث في ساوند كلاود."
                 elif "http error 403" in error_text or "status code 403" in error_text:
                     reason = "المصدر رفض رابط البث (403)، وقد يكون الرابط أو عنوان الاستضافة مقيّدًا."
