@@ -18,7 +18,14 @@ cleanup() {
     fi
     kill "$POT_PID" 2>/dev/null || true
 }
-trap cleanup TERM INT EXIT
+
+on_signal() {
+    cleanup
+    exit 143
+}
+
+trap cleanup EXIT
+trap on_signal TERM INT
 
 # Give the local token provider a short startup window before the bot starts.
 for _ in $(seq 1 20); do
@@ -28,11 +35,30 @@ for _ in $(seq 1 20); do
     sleep 1
 done
 
-python /app/main.py &
-BOT_PID=$!
-wait "$BOT_PID"
-STATUS=$?
-kill "$POT_PID" 2>/dev/null || true
-wait "$POT_PID" 2>/dev/null || true
-trap - TERM INT EXIT
+# Discord can temporarily reject logins with a global 429. Avoid rapid
+# container restarts and repeated login attempts: retry with capped backoff.
+BACKOFF=60
+while :; do
+    python /app/main.py &
+    BOT_PID=$!
+    wait "$BOT_PID"
+    STATUS=$?
+    BOT_PID=0
+
+    if [ "$STATUS" -eq 0 ]; then
+        echo "Bot process exited normally."
+        break
+    fi
+
+    echo "Bot process exited with status $STATUS; retrying in $BACKOFF seconds."
+    sleep "$BACKOFF"
+
+    if [ "$BACKOFF" -lt 900 ]; then
+        BACKOFF=$((BACKOFF * 2))
+        if [ "$BACKOFF" -gt 900 ]; then
+            BACKOFF=900
+        fi
+    fi
+done
+
 exit "$STATUS"
