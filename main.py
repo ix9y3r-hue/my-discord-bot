@@ -3052,8 +3052,6 @@ if __name__ == "__main__":
         if exc.status == 429:
             response = getattr(exc, "response", None)
             headers = getattr(response, "headers", {}) or {}
-            response_body = getattr(exc, "text", None)
-
             retry_after = headers.get("Retry-After")
             retry_after_seconds = None
             if retry_after is not None:
