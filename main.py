@@ -16,6 +16,7 @@ from typing import Any
 
 import discord
 import yt_dlp
+from music_commands import parse_track_request
 from youtube_piped import get_audio_stream as get_piped_audio_stream, search_video as search_piped_youtube
 from youtube_cookie_monitor import (
     check_youtube_cookie_status as inspect_youtube_cookie_status,
@@ -959,6 +960,11 @@ async def find_track(
             }
 
         # Preserve the existing YouTube -> SoundCloud fallback order.
+        if status_channel is not None:
+            await send_safely(
+                status_channel,
+                "ما حصلت نتيجة قابلة للتشغيل في يوتيوب؛ أجرب ساوند كلاود الآن...",
+            )
         try:
             soundcloud_data = await extract_info(f"scsearch1:{search}", flat=True)
             if soundcloud_data and soundcloud_data.get("entries") is not None:
@@ -2907,14 +2913,13 @@ async def join_voice(ctx: commands.Context) -> None:
 @commands.guild_only()
 async def play_song(ctx: commands.Context, *, search: str | None = None) -> None:
     if not search:
-        await ctx.send("اكتب اسم الأغنية بعد الأمر، مثل: `ش اسم الأغنية` أو `ش س اسم الأغنية` للبحث في ساوند كلاود فقط.")
+        await ctx.send("اكتب اسم الأغنية بعد الأمر، مثل: `ش ي اسم الأغنية` ليوتيوب أو `ش س اسم الأغنية` لساوند كلاود فقط.")
         return
-    soundcloud_only = search == "س" or search.startswith("س ")
-    if soundcloud_only:
-        search = search[1:].strip()
-        if not search:
-            await ctx.send("اكتب اسم الأغنية بعد `ش س`، مثال: `ش س اسم الأغنية`")
-            return
+    search, soundcloud_only = parse_track_request(search)
+    if not search:
+        source_command = "`ش س`" if soundcloud_only else "`ش ي`"
+        await ctx.send(f"اكتب اسم الأغنية بعد {source_command}.")
+        return
     if "spotify.com" in search:
         await ctx.send(
             "روابط سبوتيفاي غير مدعومة مباشرة. اكتب اسم الأغنية وأنا أبحث عنها."
