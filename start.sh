@@ -13,7 +13,7 @@ cleanup() {
         kill "$HEALTH_PID" 2>/dev/null || true
     fi
     if [ "$POT_PID" -gt 0 ]; then
-        kill "$POT_PID" 2>/dev/null || true
+        kill -TERM "-$POT_PID" 2>/dev/null || kill "$POT_PID" 2>/dev/null || true
     fi
 }
 
@@ -43,23 +43,28 @@ if [ "$HEALTH_READY" -ne 1 ]; then
     exit 1
 fi
 
-(
+setsid sh -c '
     cd /root/bgutil-ytdlp-pot-provider/server/node_modules || { echo "PO Token provider directory missing"; exit 1; }
     while :; do
         deno run --allow-env --allow-net --allow-ffi=. --allow-read=. ../src/main.ts --host 127.0.0.1 || true
         echo "PO Token provider exited; restarting in 2 seconds"
         sleep 2
     done
-) &
+' &
 POT_PID=$!
 
-# Give the local token provider a short startup window before the bot starts.
-for _ in $(seq 1 20); do
+POT_READY=0
+for _ in $(seq 1 30); do
     if python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:4416/ping", timeout=1).read()' >/dev/null 2>&1; then
+        POT_READY=1
         break
     fi
     sleep 1
 done
+if [ "$POT_READY" -ne 1 ]; then
+    echo "PO Token provider did not open port 4416 within 30 seconds."
+    echo "YouTube extraction WILL fail without it. Check the deno logs above."
+fi
 
 # Discord can temporarily reject logins with a global 429. Keep the health
 # server alive and retry without restarting the Render container.
