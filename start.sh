@@ -3,6 +3,7 @@ set -u
 
 BOT_PID=0
 HEALTH_PID=0
+POT_PID=0
 
 cleanup() {
     if [ "$BOT_PID" -gt 0 ]; then
@@ -11,7 +12,9 @@ cleanup() {
     if [ "$HEALTH_PID" -gt 0 ]; then
         kill "$HEALTH_PID" 2>/dev/null || true
     fi
-    kill "$POT_PID" 2>/dev/null || true
+    if [ "$POT_PID" -gt 0 ]; then
+        kill "$POT_PID" 2>/dev/null || true
+    fi
 }
 
 on_signal() {
