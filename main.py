@@ -95,7 +95,7 @@ class MusicBot(commands.Bot):
 bot = MusicBot(command_prefix=get_command_prefix, intents=intents, max_messages=100)
 
 BASE_YTDL = {
-    "format": "bestaudio[abr<=128]/bestaudio",
+    "format": "bestaudio/best",
     "noplaylist": True,
     "quiet": True,
     "no_warnings": True,
@@ -108,8 +108,8 @@ BASE_YTDL = {
     # Temporary diagnostic mode: reveal whether yt-dlp loads bgutil and requests a PO Token.
     # Turn this off after checking Railway logs to avoid verbose routine logs.
     "verbose": os.getenv("YTDLP_VERBOSE", "").strip() == "1",
-    # Leave YouTube player-client selection to yt-dlp. With account cookies,
-    # its current defaults select clients that support authenticated sessions.
+    # Restore the previously working YouTube client selection.
+    "extractor_args": {"youtube": {"player_client": ["mweb", "tv", "web_safari"]}},
     # Let yt-dlp use Deno to solve YouTube JavaScript player challenges.
     "js_runtimes": {"deno": {}},
 }
@@ -155,8 +155,7 @@ except Exception:
         "YouTube cookies could not be loaded; continuing without cookies"
     )
 
-# Use the configured session for YouTube searches and playback. SoundCloud-only
-# requests never pass through these YoutubeDL instances.
+# Keep cookies isolated to direct YouTube links, matching the previously working setup.
 COOKIE_YTDL_OPTIONS = (
     {**BASE_YTDL, "cookiefile": YOUTUBE_COOKIE_FILE}
     if YOUTUBE_COOKIE_FILE else None
@@ -887,7 +886,7 @@ async def find_track(
     for query in queries:
         try:
             data = await extract_info(
-                query, flat=True, use_youtube_cookies=is_youtube_query(query)
+                query, flat=True, use_youtube_cookies=direct_youtube_url
             )
         except Exception as exc:
             last_error = exc
@@ -911,31 +910,12 @@ async def find_track(
             logger.error("SoundCloud-only search failed", exc_info=last_error)
         raise ValueError("ما حصلت الأغنية في ساوند كلاود. جرّب اسمًا أوضح أو رابط ساوند كلاود آخر.")
 
-    # When Railway's YouTube egress is blocked, use a separate Piped instance.
-    # This fallback never receives YOUTUBE_COOKIES or Discord credentials.
+    # If a direct YouTube link fails, tell the requester and search SoundCloud immediately.
     if direct_youtube_url:
-        try:
-            piped_stream = await asyncio.to_thread(get_piped_audio_stream, search)
-        except Exception as piped_error:
-            logger.warning("Piped direct-link fallback failed: %s", piped_error)
-            piped_stream = None
-        if piped_stream:
-            title = (
-                piped_stream.get("title")
-                or await youtube_title_from_oembed(search)
-                or "أغنية من يوتيوب"
-            )
-            return {
-                "title": str(title),
-                "webpage": search,
-                "requested_direct_youtube": "true",
-                "piped_fallback": "true",
-                "piped_api": str(piped_stream.get("api_base") or ""),
-            }
         if status_channel is not None:
             await send_safely(
                 status_channel,
-                "تعذر استخراج رابط يوتيوب من Railway؛ أجرب مسار YouTube بديلًا ثم ساوند كلاود...",
+                "ما حصلت الأغنية في يوتيوب، بدور عليها في ساوند كلاود...",
             )
         title = await youtube_title_from_oembed(search)
         if title:
@@ -943,44 +923,6 @@ async def find_track(
             if fallback:
                 logger.info("Direct YouTube URL failed; queued SoundCloud title fallback")
                 return fallback
-    else:
-        try:
-            piped_result = await asyncio.to_thread(search_piped_youtube, search)
-        except Exception as piped_error:
-            logger.warning("Piped YouTube title search failed: %s", piped_error)
-            piped_result = None
-        if piped_result:
-            logger.info("YouTube title search recovered through Piped")
-            return {
-                "title": str(piped_result.get("title") or search),
-                "webpage": str(piped_result["webpage"]),
-                "fallback_stage": "youtube",
-                "piped_fallback": "true",
-                "piped_api": str(piped_result.get("api_base") or ""),
-            }
-
-        # Preserve the existing YouTube -> SoundCloud fallback order.
-        if status_channel is not None:
-            await send_safely(
-                status_channel,
-                "ما حصلت نتيجة قابلة للتشغيل في يوتيوب؛ أجرب ساوند كلاود الآن...",
-            )
-        try:
-            soundcloud_data = await extract_info(f"scsearch1:{search}", flat=True)
-            if soundcloud_data and soundcloud_data.get("entries") is not None:
-                soundcloud_data = next(
-                    (entry for entry in soundcloud_data["entries"] if entry), None
-                )
-            if soundcloud_data:
-                webpage = soundcloud_data.get("webpage_url") or soundcloud_data.get("url")
-                if webpage:
-                    return {
-                        "title": str(soundcloud_data.get("title") or search),
-                        "webpage": str(webpage),
-                        "fallback_stage": "soundcloud",
-                    }
-        except Exception as soundcloud_error:
-            logger.warning("SoundCloud title fallback failed: %s", soundcloud_error)
 
     if last_error:
         logger.error("All searches failed", exc_info=last_error)
@@ -1767,55 +1709,16 @@ async def play_next(guild: discord.Guild) -> None:
             track, requester_channel = queue.pop(0)
             stream: dict[str, Any] | None = None
             try:
-                is_youtube_track = is_youtube_query(track.get("webpage", ""))
-                if track.get("piped_fallback") == "true":
-                    stream = await asyncio.to_thread(
-                        get_piped_audio_stream,
-                        track["webpage"],
-                        track.get("piped_api") or None,
+                selected_client = track.get("youtube_client")
+                if selected_client and is_youtube_query(track.get("webpage", "")):
+                    stream = await extract_youtube_info_with_client(
+                        track["webpage"], selected_client
                     )
-                elif is_youtube_track:
-                    if youtube_is_paused():
-                        raise RuntimeError(
-                            "YouTube is temporarily paused after a bot-check; using fallback sources"
-                        )
-                    # Let yt-dlp fetch media with the same session and headers.
-                    # FFmpeg receives a local file, not a separately fetched Googlevideo URL.
-                    ydl_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
-                    selected_client = track.get("youtube_client")
-                    if selected_client in YOUTUBE_FALLBACK_CLIENTS:
-                        ydl_options["extractor_args"] = {
-                            "youtube": {"player_client": [selected_client]}
-                        }
-                    try:
-                        async with ytdl_lock:
-                            stream = await asyncio.to_thread(
-                                download_youtube_audio,
-                                track["webpage"],
-                                ydl_options,
-                            )
-                    except Exception as local_download_error:
-                        if looks_like_youtube_block(local_download_error):
-                            pause_youtube(local_download_error)
-                        logger.warning(
-                            "yt-dlp local media download failed for %s (%s); trying Piped",
-                            track.get("title", "unknown track"),
-                            type(local_download_error).__name__,
-                        )
-                        stream = await asyncio.to_thread(
-                            get_piped_audio_stream,
-                            track["webpage"],
-                            track.get("piped_api") or None,
-                        )
-                        if not stream:
-                            raise local_download_error
-                        track["piped_fallback"] = "true"
-                        track["piped_api"] = str(stream.get("api_base") or "")
-                    else:
-                        track["local_media_dir"] = str(stream.get("local_media_dir") or "")
-                        track["local_media_file"] = str(stream.get("url") or "")
                 else:
-                    stream = await extract_info(track["webpage"])
+                    stream = await extract_info(
+                        track["webpage"],
+                        use_youtube_cookies=track.get("requested_direct_youtube") == "true",
+                    )
                 if not stream or not stream.get("url"):
                     raise ValueError("لم أتمكن من الحصول على رابط البث.")
                 source = build_ffmpeg_source(
@@ -1838,10 +1741,6 @@ async def play_next(guild: discord.Guild) -> None:
                     if return_code is None and process is not None:
                         return_code = process.poll()
                     playback_ok = error is None and return_code in (None, 0)
-                    # Remove local media only after FFmpeg has closed the file.
-                    # Repeat modes re-download on the next turn.
-                    cleanup_local_download(_track.pop("local_media_dir", None))
-                    _track.pop("local_media_file", None)
                     if error:
                         logger.error("Playback error: %s", error)
                     if return_code not in (None, 0):
@@ -1873,17 +1772,7 @@ async def play_next(guild: discord.Guild) -> None:
                     await show_panel(guild, requester_channel, track, stream)
                 return
             except Exception as playback_error:
-                cleanup_local_download(track.pop("local_media_dir", None))
-                track.pop("local_media_file", None)
-                if is_youtube_query(track.get("webpage", "")):
-                    logger.warning(
-                        "Could not play YouTube track %s (%s): %s",
-                        track.get("title", "unknown track"),
-                        type(playback_error).__name__,
-                        str(playback_error).splitlines()[0][:240],
-                    )
-                else:
-                    logger.exception("Could not play track: %s", track["title"])
+                logger.exception("Could not play track: %s", track["title"])
                 if now_playing.get(guild.id) is track:
                     now_playing.pop(guild.id, None)
                 error_text = str(playback_error).lower()
