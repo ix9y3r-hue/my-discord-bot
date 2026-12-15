@@ -3124,5 +3124,8 @@ if __name__ == "__main__":
         raise RuntimeError("أضف توكن البوت في Secrets باسم DISCORD_TOKEN.")
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("FFmpeg غير موجود.")
-    keep_alive()
+    # In Render Web Services, start.sh owns a separate health server so
+    # the HTTP port stays open while Discord login is backing off.
+    if os.getenv("EXTERNAL_HEALTH_SERVER") != "1":
+        keep_alive()
     bot.run(TOKEN, log_handler=None)
