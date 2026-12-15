@@ -28,7 +28,8 @@ RUN mkdir -p /data
 
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN pip install --upgrade pip && pip install -r requirements.txt \
+    && pip install --upgrade --no-cache-dir yt-dlp
 
 # Include all runtime Python modules and the automatic join sound.
 COPY main.py music_commands.py temp_voice.py youtube_cookie_monitor.py youtube_piped.py youtube_local_download.py join_sound.mp3 start.sh ./
