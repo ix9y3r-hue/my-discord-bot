@@ -3055,34 +3055,28 @@ if __name__ == "__main__":
             response_body = getattr(exc, "text", None)
 
             retry_after = headers.get("Retry-After")
+            retry_after_seconds = None
+            if retry_after is not None:
+                try:
+                    retry_after_seconds = max(0.0, float(retry_after))
+                except (TypeError, ValueError):
+                    logger.warning("Discord returned an unparseable Retry-After header: %r", retry_after)
+
             scope = headers.get("X-RateLimit-Scope", "unknown")
             global_limit = headers.get("X-RateLimit-Global", "unknown")
             via = headers.get("Via")
             cf_ray = headers.get("CF-Ray", "unavailable")
             server = headers.get("Server", "unavailable")
 
-            # Discord may provide retry_after in the JSON body instead of
-            # (or in addition to) the Retry-After response header.
-            if retry_after is None and isinstance(response_body, str):
-                try:
-                    body_data = json.loads(response_body)
-                    retry_after = body_data.get("retry_after")
-                    if scope == "unknown":
-                        scope = body_data.get("scope", scope)
-                    if global_limit == "unknown" and "global" in body_data:
-                        global_limit = str(body_data["global"]).lower()
-                except (TypeError, ValueError):
-                    pass
-
-            if retry_after is not None:
+            if retry_after_seconds is not None:
                 logger.critical(
-                    "Discord 429 Too Many Requests during login. Retry-After=%s seconds (%.2f minutes).",
-                    retry_after,
-                    float(retry_after) / 60,
+                    "Discord 429 Too Many Requests during login. Retry-After=%.2f seconds (%.2f minutes).",
+                    retry_after_seconds,
+                    retry_after_seconds / 60,
                 )
             else:
                 logger.critical(
-                    "Discord 429 Too Many Requests during login. No Retry-After value was exposed by the response."
+                    "Discord 429 Too Many Requests during login. No numeric Retry-After header was exposed."
                 )
 
             logger.critical(
