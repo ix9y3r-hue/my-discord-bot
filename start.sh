@@ -3,9 +3,13 @@ set -u
 
 BOT_PID=0
 HEALTH_PID=0
+LOG_PID=0
 POT_PID=0
 
 cleanup() {
+    if [ "$LOG_PID" -gt 0 ]; then
+        kill "$LOG_PID" 2>/dev/null || true
+    fi
     if [ "$BOT_PID" -gt 0 ]; then
         kill "$BOT_PID" 2>/dev/null || true
     fi
@@ -66,30 +70,50 @@ if [ "$POT_READY" -ne 1 ]; then
     echo "YouTube extraction WILL fail without it. Check the deno logs above."
 fi
 
-# Discord can temporarily reject logins with a global 429. Keep the health
-# server alive and retry without restarting the Render container.
+# --- Retry loop with intelligent backoff ---
+# Keep the health server alive, but leave Discord alone after a 429.
 BACKOFF=60
+MAX_BACKOFF=3600
+RATE_LIMIT_BACKOFF=1800
+LOG_PID=0
+
 while :; do
-    python /app/main.py &
+    : > /tmp/bot_run.log
+    python /app/main.py > /tmp/bot_run.log 2>&1 &
     BOT_PID=$!
+    # Stream the bot log while preserving Python's actual exit status.
+    tail -n +1 -f /tmp/bot_run.log &
+    LOG_PID=$!
     wait "$BOT_PID"
     STATUS=$?
     BOT_PID=0
+    if [ "$LOG_PID" -gt 0 ]; then
+        kill "$LOG_PID" 2>/dev/null || true
+        wait "$LOG_PID" 2>/dev/null || true
+        LOG_PID=0
+    fi
 
     if [ "$STATUS" -eq 0 ]; then
         echo "Bot process exited normally."
         break
     fi
 
+    if grep -q "429 Too Many Requests" /tmp/bot_run.log 2>/dev/null; then
+        echo "Discord 429 rate limit detected. Sleeping ${RATE_LIMIT_BACKOFF}s (30 min) to let it clear..."
+        echo "DO NOT redeploy. Let the service idle."
+        sleep "$RATE_LIMIT_BACKOFF"
+        BACKOFF=60
+        continue
+    fi
+
     echo "Bot process exited with status $STATUS; retrying in $BACKOFF seconds."
     sleep "$BACKOFF"
 
-    if [ "$BACKOFF" -lt 900 ]; then
+    if [ "$BACKOFF" -lt "$MAX_BACKOFF" ]; then
         BACKOFF=$((BACKOFF * 2))
-        if [ "$BACKOFF" -gt 900 ]; then
-            BACKOFF=900
+        if [ "$BACKOFF" -gt "$MAX_BACKOFF" ]; then
+            BACKOFF=$MAX_BACKOFF
         fi
     fi
 done
-
 exit "$STATUS"
