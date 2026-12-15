@@ -31,9 +31,9 @@ COPY requirements.txt ./
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 # Include all runtime Python modules and the automatic join sound.
-COPY main.py temp_voice.py youtube_cookie_monitor.py youtube_piped.py youtube_local_download.py join_sound.mp3 start.sh ./
+COPY main.py music_commands.py temp_voice.py youtube_cookie_monitor.py youtube_piped.py youtube_local_download.py join_sound.mp3 start.sh ./
 RUN chmod +x start.sh
-RUN python -m py_compile main.py temp_voice.py youtube_cookie_monitor.py youtube_piped.py youtube_local_download.py
+RUN python -m py_compile main.py music_commands.py temp_voice.py youtube_cookie_monitor.py youtube_piped.py youtube_local_download.py
 
 EXPOSE 8080
 # Start the PO Token provider on loopback only, then start the Discord bot.
