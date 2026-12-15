@@ -74,7 +74,6 @@ fi
 # Keep the health server alive, but leave Discord alone after a 429.
 BACKOFF=60
 MAX_BACKOFF=3600
-RATE_LIMIT_BACKOFF=1800
 LOG_PID=0
 
 while :; do
@@ -98,12 +97,15 @@ while :; do
         break
     fi
 
-    if grep -q "429 Too Many Requests" /tmp/bot_run.log 2>/dev/null; then
-        echo "Discord 429 rate limit detected. Sleeping ${RATE_LIMIT_BACKOFF}s (30 min) to let it clear..."
-        echo "DO NOT redeploy. Let the service idle."
-        sleep "$RATE_LIMIT_BACKOFF"
-        BACKOFF=60
-        continue
+    if grep -q "Discord 429 Too Many Requests" /tmp/bot_run.log 2>/dev/null; then
+        echo "Discord HTTP 429 detected during login."
+        echo "Automatic retries are DISABLED to avoid extending a temporary restriction."
+        echo "The health server remains online. After checking the response diagnostics and waiting, manually restart this Render service ONCE."
+        # Keep the container (and Render health endpoint) alive until a human
+        # explicitly restarts the service. Do not probe Discord automatically.
+        while :; do
+            sleep 86400
+        done
     fi
 
     echo "Bot process exited with status $STATUS; retrying in $BACKOFF seconds."
