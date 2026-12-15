@@ -3050,12 +3050,61 @@ if __name__ == "__main__":
         bot.run(TOKEN, log_handler=None)
     except discord.errors.HTTPException as exc:
         if exc.status == 429:
+            response = getattr(exc, "response", None)
+            headers = getattr(response, "headers", {}) or {}
+            response_body = getattr(exc, "text", None)
+
+            retry_after = headers.get("Retry-After")
+            scope = headers.get("X-RateLimit-Scope", "unknown")
+            global_limit = headers.get("X-RateLimit-Global", "unknown")
+            via = headers.get("Via")
+            cf_ray = headers.get("CF-Ray", "unavailable")
+            server = headers.get("Server", "unavailable")
+
+            # Discord may provide retry_after in the JSON body instead of
+            # (or in addition to) the Retry-After response header.
+            if retry_after is None and isinstance(response_body, str):
+                try:
+                    body_data = json.loads(response_body)
+                    retry_after = body_data.get("retry_after")
+                    if scope == "unknown":
+                        scope = body_data.get("scope", scope)
+                    if global_limit == "unknown" and "global" in body_data:
+                        global_limit = str(body_data["global"]).lower()
+                except (TypeError, ValueError):
+                    pass
+
+            if retry_after is not None:
+                logger.critical(
+                    "Discord 429 Too Many Requests during login. Retry-After=%s seconds (%.2f minutes).",
+                    retry_after,
+                    float(retry_after) / 60,
+                )
+            else:
+                logger.critical(
+                    "Discord 429 Too Many Requests during login. No Retry-After value was exposed by the response."
+                )
+
             logger.critical(
-                "Discord 429 Too Many Requests (GLOBAL rate limit). "
-                "Container should stay idle for 30+ minutes. "
-                "Do NOT redeploy or restart. If this persists, another instance "
-                "may be using the same token."
+                "Discord 429 diagnostics: scope=%s X-RateLimit-Global=%s Via-present=%s CF-Ray=%s Server=%s",
+                scope,
+                global_limit,
+                bool(via),
+                cf_ray,
+                server,
+            )
+            if not via:
+                logger.critical(
+                    "The response has no Via header. discord.py treats this pattern as likely Cloudflare/network-level blocking; "
+                    "this is evidence, not proof, of an IP-level restriction."
+                )
+            elif scope == "global" or global_limit == "true":
+                logger.critical(
+                    "Discord identifies this as an authenticated global API rate limit. This is generally bot/application-scoped, not proof of an IP ban."
+                )
+            logger.critical(
+                "Automatic login retries are disabled. Keep this container idle and manually restart Render only after reviewing these diagnostics."
             )
             import sys
-            sys.exit(429)
+            sys.exit(75)
         raise
