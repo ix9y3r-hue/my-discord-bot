@@ -3033,11 +3033,29 @@ def keep_alive() -> None:
 
 if __name__ == "__main__":
     if not TOKEN:
-        raise RuntimeError("أضف توكن البوت في Secrets باسم DISCORD_TOKEN.")
+        raise RuntimeError("DISCORD_TOKEN missing")
+    if TOKEN != TOKEN.strip():
+        raise RuntimeError("DISCORD_TOKEN has leading/trailing whitespace")
+    if len(TOKEN) < 50:
+        raise RuntimeError("DISCORD_TOKEN looks invalid (too short)")
+    # Never log any part of the token; its length is sufficient for diagnostics.
+    logger.info("DISCORD_TOKEN present (length=%d)", len(TOKEN))
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("FFmpeg غير موجود.")
     # In Render Web Services, start.sh owns a separate health server so
     # the HTTP port stays open while Discord login is backing off.
     if os.getenv("EXTERNAL_HEALTH_SERVER") != "1":
         keep_alive()
-    bot.run(TOKEN, log_handler=None)
+    try:
+        bot.run(TOKEN, log_handler=None)
+    except discord.errors.HTTPException as exc:
+        if exc.status == 429:
+            logger.critical(
+                "Discord 429 Too Many Requests (GLOBAL rate limit). "
+                "Container should stay idle for 30+ minutes. "
+                "Do NOT redeploy or restart. If this persists, another instance "
+                "may be using the same token."
+            )
+            import sys
+            sys.exit(429)
+        raise
