@@ -413,6 +413,82 @@ async def run_youtube_cookie_check() -> dict[str, Any]:
         return result
 
 
+def cgroup_memory_mb() -> tuple[str, str]:
+    """Container memory (current, peak) in MB, or "n/a" when cgroup files are unavailable."""
+
+    def read(paths: list[str]) -> str:
+        for path in paths:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    return f"{int(handle.read().strip()) / 1048576:.0f}MB"
+            except (OSError, ValueError):
+                continue
+        return "n/a"
+
+    return (
+        read(["/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"]),
+        read(["/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"]),
+    )
+
+
+async def run_youtube_selftest(query: str) -> None:
+    """Operator diagnostic, enabled only when YT_SELFTEST_QUERY is set.
+
+    Runs the real search -> stream resolution path once and fetches 5 seconds of audio with
+    FFmpeg, logging each stage and the container memory. It never logs URLs or cookies.
+    """
+    logger.info("SELFTEST start: mem(current,peak)=%s", cgroup_memory_mb())
+    stream: dict[str, Any] | None = None
+    try:
+        track = await find_track(query)
+        logger.info("SELFTEST search ok: via_piped=%s", track.get("piped_fallback") == "true")
+        if track.get("piped_fallback") == "true":
+            stream = await asyncio.to_thread(
+                get_piped_audio_stream, track["webpage"], track.get("piped_api") or None
+            )
+        elif is_youtube_query(track["webpage"]):
+            stream = await resolve_youtube_stream(track)
+        else:
+            stream = await extract_info(track["webpage"])
+        if not stream or not stream.get("url"):
+            raise ValueError("no usable stream returned")
+        url = str(stream["url"])
+        local = bool(stream.get("local_file"))
+        logger.info(
+            "SELFTEST stream ok: local_file=%s host=%s mem=%s",
+            local,
+            "local" if local else urllib.parse.urlparse(url).hostname,
+            cgroup_memory_mb(),
+        )
+        command = ["ffmpeg", "-v", "error", "-t", "5"]
+        headers = stream.get("http_headers") or {}
+        if headers and not local:
+            command += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
+        command += ["-i", url, "-f", "null", "-"]
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
+        except asyncio.TimeoutError:
+            process.kill()
+            raise
+        logger.info(
+            "SELFTEST ffmpeg 5s fetch: returncode=%s stderr=%r",
+            process.returncode,
+            stderr.decode(errors="replace").strip()[:200],
+        )
+    except Exception as exc:
+        first_line = (str(exc).splitlines() or [""])[0][:300]
+        logger.error("SELFTEST failed: %s: %s", type(exc).__name__, first_line)
+    finally:
+        if stream:
+            cleanup_local_download(stream.get("local_media_dir"))
+        logger.info("SELFTEST done: mem(current,peak)=%s", cgroup_memory_mb())
+
+
 async def graceful_shutdown(signum: int) -> None:
     logger.warning("Received signal %s; shutting down gracefully", signum)
     try:
@@ -2258,6 +2334,10 @@ async def on_ready() -> None:
         voice_watchdog.start()
     if not youtube_cookie_watchdog.is_running():
         youtube_cookie_watchdog.start()
+    selftest_query = os.getenv("YT_SELFTEST_QUERY", "").strip()
+    if selftest_query and not getattr(bot, "_selftest_started", False):
+        bot._selftest_started = True
+        asyncio.create_task(run_youtube_selftest(selftest_query))
 
     # Start fresh activity sampling on reconnect so downtime is never counted.
     now = time.time()
