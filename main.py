@@ -431,6 +431,39 @@ def cgroup_memory_mb() -> tuple[str, str]:
     )
 
 
+def process_memory_summary(limit: int = 5) -> str:
+    """Top processes by resident memory, e.g. "deno=210MB python=118MB" (Linux /proc)."""
+    totals: dict[str, int] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return "n/a"
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            name = ""
+            rss_kb = 0
+            with open(f"/proc/{entry}/status", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("Name:"):
+                        name = line.split(None, 1)[1].strip()
+                    elif line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+            if name and rss_kb:
+                totals[name] = totals.get(name, 0) + rss_kb
+        except (OSError, ValueError, IndexError):
+            continue
+    top = sorted(totals.items(), key=lambda item: item[1], reverse=True)[:limit]
+    return " ".join(f"{name}={kb // 1024}MB" for name, kb in top) or "n/a"
+
+
+async def sample_memory_while_running(interval: float = 1.0) -> None:
+    while True:
+        logger.info("SELFTEST mem=%s procs: %s", cgroup_memory_mb()[0], process_memory_summary())
+        await asyncio.sleep(interval)
+
+
 async def run_youtube_selftest(query: str) -> None:
     """Operator diagnostic, enabled only when YT_SELFTEST_QUERY is set.
 
@@ -438,6 +471,7 @@ async def run_youtube_selftest(query: str) -> None:
     FFmpeg, logging each stage and the container memory. It never logs URLs or cookies.
     """
     logger.info("SELFTEST start: mem(current,peak)=%s", cgroup_memory_mb())
+    sampler_task = asyncio.create_task(sample_memory_while_running())
     stream: dict[str, Any] | None = None
     try:
         track = await find_track(query)
@@ -484,6 +518,7 @@ async def run_youtube_selftest(query: str) -> None:
         first_line = (str(exc).splitlines() or [""])[0][:300]
         logger.error("SELFTEST failed: %s: %s", type(exc).__name__, first_line)
     finally:
+        sampler_task.cancel()
         if stream:
             cleanup_local_download(stream.get("local_media_dir"))
         logger.info("SELFTEST done: mem(current,peak)=%s", cgroup_memory_mb())
