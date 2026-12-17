@@ -524,6 +524,12 @@ async def run_youtube_selftest(query: str) -> None:
         logger.info("SELFTEST done: mem(current,peak)=%s", cgroup_memory_mb())
 
 
+async def run_youtube_selftests(queries: str) -> None:
+    for index, query in enumerate([part.strip() for part in queries.split("|") if part.strip()], 1):
+        logger.info("SELFTEST case %s", index)
+        await run_youtube_selftest(query)
+
+
 async def graceful_shutdown(signum: int) -> None:
     logger.warning("Received signal %s; shutting down gracefully", signum)
     try:
@@ -2372,7 +2378,8 @@ async def on_ready() -> None:
     selftest_query = os.getenv("YT_SELFTEST_QUERY", "").strip()
     if selftest_query and not getattr(bot, "_selftest_started", False):
         bot._selftest_started = True
-        asyncio.create_task(run_youtube_selftest(selftest_query))
+        # Several queries may be separated by "|"; they run one after another.
+        asyncio.create_task(run_youtube_selftests(selftest_query))
 
     # Start fresh activity sampling on reconnect so downtime is never counted.
     now = time.time()
