@@ -94,6 +94,19 @@ class MusicBot(commands.Bot):
 # fetch history from Discord when needed. A smaller cache reduces idle RAM use.
 bot = MusicBot(command_prefix=get_command_prefix, intents=intents, max_messages=100)
 
+# mweb/tv/web_safari need a PO Token or a logged-in session. tv_samsung and visionos are
+# yt-dlp's own defaults for requests WITHOUT cookies, so they are kept in the list as
+# extra chances when YouTube shows the bot-check. A client that fails is skipped; yt-dlp
+# only errors when no client returns formats. Override with YTDLP_YOUTUBE_CLIENTS="a,b,c".
+DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["mweb", "tv", "web_safari", "tv_samsung", "visionos"]
+
+
+def youtube_player_clients() -> list[str]:
+    raw = os.getenv("YTDLP_YOUTUBE_CLIENTS", "")
+    clients = [part.strip() for part in raw.split(",") if part.strip()]
+    return clients or list(DEFAULT_YOUTUBE_PLAYER_CLIENTS)
+
+
 BASE_YTDL = {
     "format": "bestaudio/best",
     "noplaylist": True,
@@ -108,8 +121,7 @@ BASE_YTDL = {
     # Temporary diagnostic mode: reveal whether yt-dlp loads bgutil and requests a PO Token.
     # Turn this off after checking Railway logs to avoid verbose routine logs.
     "verbose": os.getenv("YTDLP_VERBOSE", "").strip() == "1",
-    # Restore the previously working YouTube client selection.
-    "extractor_args": {"youtube": {"player_client": ["mweb", "tv", "web_safari"]}},
+    "extractor_args": {"youtube": {"player_client": youtube_player_clients()}},
     # Let yt-dlp use Deno to solve YouTube JavaScript player challenges.
     "js_runtimes": {"deno": {}},
 }
