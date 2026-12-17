@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: pip install "discord.py[voice]>=2.4.0,<3.0.0"
+        run: pip install "discord.py[voice]>=2.7.0,<3.0.0" yt-dlp "Flask>=3.0.0,<4.0.0"
       - name: Compile application modules
         run: python -m py_compile main.py temp_voice.py youtube_cookie_monitor.py youtube_piped.py youtube_local_download.py
       - name: Run unit tests
