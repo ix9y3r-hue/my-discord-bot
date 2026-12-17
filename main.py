@@ -1878,6 +1878,34 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         raise RuntimeError(
             "YouTube is temporarily paused after a bot-check; using fallback sources"
         )
+    # Optional fast path: clients listed in YTDLP_FAST_CLIENTS (for example android_vr) need no
+    # JS challenge solving, so they skip the slow, memory-hungry deno step. They do not support
+    # cookies, so they run signed out. Any failure falls through to the signed-in path below,
+    # and never pauses YouTube.
+    fast_clients = [
+        part.strip() for part in os.getenv("YTDLP_FAST_CLIENTS", "").split(",") if part.strip()
+    ]
+    if fast_clients:
+        fast_options = dict(BASE_YTDL)
+        fast_options["extractor_args"] = {"youtube": {"player_client": fast_clients}}
+        try:
+            async with ytdl_lock:
+                fast_stream = await asyncio.wait_for(
+                    asyncio.to_thread(download_youtube_audio, track["webpage"], fast_options),
+                    timeout=float(os.getenv("YTDLP_FAST_TIMEOUT_SECONDS", "30")),
+                )
+            if fast_stream and fast_stream.get("url"):
+                logger.info("YouTube fast path ok (clients=%s)", ",".join(fast_clients))
+                track["local_media_dir"] = str(fast_stream.get("local_media_dir") or "")
+                track["local_media_file"] = (
+                    str(fast_stream.get("url") or "") if fast_stream.get("local_file") else ""
+                )
+                return fast_stream
+        except Exception as fast_error:
+            logger.info(
+                "YouTube fast path failed (%s); using the signed-in path",
+                type(fast_error).__name__,
+            )
     ydl_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
     selected_client = track.get("youtube_client")
     if selected_client in YOUTUBE_FALLBACK_CLIENTS:
