@@ -99,10 +99,17 @@ while :; do
 
     if grep -q "Discord 429 Too Many Requests" /tmp/bot_run.log 2>/dev/null; then
         echo "Discord HTTP 429 detected during login."
-        echo "Automatic retries are DISABLED to avoid extending a temporary restriction."
-        echo "The health server remains online. After checking the response diagnostics and waiting, manually restart this Render service ONCE."
-        # Keep the container (and Render health endpoint) alive until a human
-        # explicitly restarts the service. Do not probe Discord automatically.
+        # One slow retry per cooldown (default 1 hour) keeps the bot from staying
+        # offline forever after a temporary block, without hammering Discord.
+        # Set DISCORD_429_COOLDOWN_SECONDS=0 to keep the old "wait for manual restart" mode.
+        COOLDOWN="${DISCORD_429_COOLDOWN_SECONDS:-3600}"
+        case "$COOLDOWN" in ''|*[!0-9]*) COOLDOWN=3600 ;; esac
+        if [ "$COOLDOWN" -gt 0 ]; then
+            echo "Waiting ${COOLDOWN}s before ONE more login attempt. The health server stays online."
+            sleep "$COOLDOWN"
+            continue
+        fi
+        echo "Automatic retries are DISABLED. Manually restart this Render service ONCE after checking the diagnostics."
         while :; do
             sleep 86400
         done

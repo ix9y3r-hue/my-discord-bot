@@ -28,6 +28,8 @@ RUN mkdir -p /data
 
 WORKDIR /app
 COPY requirements.txt ./
+# Change this value (or use "Clear build cache & deploy") to force a fresh yt-dlp.
+ARG YTDLP_CACHE_BUST=1
 RUN pip install --upgrade pip && pip install -r requirements.txt \
     && pip install --upgrade --no-cache-dir yt-dlp
 
