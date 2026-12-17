@@ -94,11 +94,14 @@ class MusicBot(commands.Bot):
 # fetch history from Discord when needed. A smaller cache reduces idle RAM use.
 bot = MusicBot(command_prefix=get_command_prefix, intents=intents, max_messages=100)
 
-# mweb/tv/web_safari need a PO Token or a logged-in session. tv_samsung and visionos are
+# mweb/tv/web_safari need a PO Token or a logged-in session. tv_samsung, visionos,
+# android_vr and tv_simply are
 # yt-dlp's own defaults for requests WITHOUT cookies, so they are kept in the list as
 # extra chances when YouTube shows the bot-check. A client that fails is skipped; yt-dlp
 # only errors when no client returns formats. Override with YTDLP_YOUTUBE_CLIENTS="a,b,c".
-DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["mweb", "tv", "web_safari", "tv_samsung", "visionos"]
+DEFAULT_YOUTUBE_PLAYER_CLIENTS = [
+    "mweb", "tv", "web_safari", "tv_samsung", "visionos", "android_vr", "tv_simply",
+]
 
 
 def youtube_player_clients() -> list[str]:
