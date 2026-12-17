@@ -707,12 +707,11 @@ def looks_like_youtube_block(error: BaseException) -> bool:
     return any(
         marker in text
         for marker in (
-            "confirm you\\u2019re not a bot",
+            "confirm you\u2019re not a bot",
             "confirm you're not a bot",
             "sign in to confirm",
             "po token",
             "not a bot",
-            "this content isn't available",
         )
     )
 
@@ -865,6 +864,25 @@ async def find_named_fallback(title: str, *, prefer_soundcloud: bool = False) ->
     return None
 
 
+async def piped_search_track(search: str) -> Track | None:
+    """Search YouTube through Piped; the track then streams through Piped too."""
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(search_piped_youtube, search), timeout=10
+        )
+    except Exception as exc:
+        logger.warning("Piped search failed: %s", exc)
+        return None
+    if not isinstance(result, dict) or not result.get("webpage"):
+        return None
+    return {
+        "title": str(result.get("title") or search),
+        "webpage": str(result["webpage"]),
+        "piped_fallback": "true",
+        "piped_api": str(result.get("api_base") or ""),
+    }
+
+
 async def find_track(
     search: str,
     status_channel: discord.abc.Messageable | None = None,
@@ -882,6 +900,11 @@ async def find_track(
         queries = [f"scsearch1:{search}"]
     else:
         if youtube_is_paused():
+            if not search.startswith(("http://", "https://")):
+                piped_track = await piped_search_track(search)
+                if piped_track:
+                    logger.info("YouTube is paused; using Piped search for %s", search)
+                    return piped_track
             logger.info("YouTube is paused; falling back to SoundCloud search for %s", search)
             queries = [f"scsearch1:{search}"]
         else:
@@ -912,6 +935,12 @@ async def find_track(
         if last_error:
             logger.error("SoundCloud-only search failed", exc_info=last_error)
         raise ValueError("ما حصلت الأغنية في ساوند كلاود. جرّب اسمًا أوضح أو رابط ساوند كلاود آخر.")
+
+    if not search.startswith(("http://", "https://")):
+        piped_track = await piped_search_track(search)
+        if piped_track:
+            logger.info("yt-dlp YouTube search failed; using Piped search result")
+            return piped_track
 
     if direct_youtube_url:
         if status_channel is not None:
@@ -1719,13 +1748,27 @@ async def play_next(guild: discord.Guild) -> None:
             stream: dict[str, Any] | None = None
             try:
                 try:
-                    stream = await extract_info(
-                        track["webpage"],
-                        use_youtube_cookies=track.get("requested_direct_youtube") == "true",
-                    )
+                    if track.get("piped_fallback") == "true":
+                        # Queued by advance_after_track / find_track: stream through Piped
+                        # instead of repeating the yt-dlp extraction that already failed.
+                        stream = await asyncio.to_thread(
+                            get_piped_audio_stream,
+                            track["webpage"],
+                            track.get("piped_api") or None,
+                        )
+                        if not stream or not stream.get("url"):
+                            raise ValueError("Piped did not return a usable audio stream")
+                    else:
+                        stream = await extract_info(
+                            track["webpage"],
+                            use_youtube_cookies=track.get("requested_direct_youtube") == "true",
+                        )
                 except Exception as primary_error:
                     logger.warning("Primary extraction failed for %s: %s", track.get("title"), primary_error)
-                    if is_youtube_query(track.get("webpage", "")):
+                    if (
+                        is_youtube_query(track.get("webpage", ""))
+                        and track.get("piped_fallback") != "true"
+                    ):
                         for client in YOUTUBE_FALLBACK_CLIENTS:
                             try:
                                 logger.info("Trying YouTube fallback client: %s", client)
