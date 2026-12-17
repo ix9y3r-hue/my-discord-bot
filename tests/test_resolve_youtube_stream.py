@@ -1,0 +1,66 @@
+import asyncio
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ.setdefault("BOT_DATA_DIR", tempfile.mkdtemp())
+
+try:
+    import main  # noqa: E402
+except ModuleNotFoundError:  # optional deps (yt-dlp/Flask) missing
+    main = None
+
+
+@unittest.skipIf(main is None, "bot dependencies (yt-dlp/Flask) are not installed")
+class ResolveYoutubeStreamTests(unittest.TestCase):
+    def setUp(self):
+        self.track = {"title": "Song", "webpage": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
+
+    def run_resolve(self, **patches):
+        with mock.patch.object(main, "youtube_is_paused", return_value=patches.get("paused", False)), \
+                mock.patch.object(main, "download_youtube_audio", patches.get("download", mock.Mock())), \
+                mock.patch.object(main, "get_piped_audio_stream", patches.get("piped", mock.Mock())):
+            return asyncio.run(main.resolve_youtube_stream(self.track))
+
+    def test_ytdlp_success_returns_stream_without_piped(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        piped = mock.Mock()
+        result = self.run_resolve(download=mock.Mock(return_value=stream), piped=piped)
+        self.assertEqual(result["url"], stream["url"])
+        piped.assert_not_called()
+        self.assertNotIn("piped_fallback", self.track)
+
+    def test_local_file_is_tracked_for_cleanup(self):
+        stream = {"url": "/tmp/x/audio.webm", "local_file": True, "local_media_dir": "/tmp/x"}
+        self.run_resolve(download=mock.Mock(return_value=stream))
+        self.assertEqual(self.track["local_media_dir"], "/tmp/x")
+        self.assertEqual(self.track["local_media_file"], "/tmp/x/audio.webm")
+
+    def test_ytdlp_failure_falls_back_to_piped(self):
+        piped_stream = {"url": "https://piped/audio", "api_base": "https://pipedapi.example"}
+        result = self.run_resolve(
+            download=mock.Mock(side_effect=RuntimeError("HTTP Error 403")),
+            piped=mock.Mock(return_value=piped_stream),
+        )
+        self.assertEqual(result["url"], "https://piped/audio")
+        self.assertEqual(self.track["piped_fallback"], "true")
+        self.assertEqual(self.track["piped_api"], "https://pipedapi.example")
+
+    def test_both_failing_raises_original_error(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_resolve(
+                download=mock.Mock(side_effect=RuntimeError("HTTP Error 403")),
+                piped=mock.Mock(return_value=None),
+            )
+        self.assertIn("403", str(ctx.exception))
+
+    def test_paused_youtube_skips_ytdlp(self):
+        download = mock.Mock()
+        with self.assertRaises(RuntimeError):
+            self.run_resolve(paused=True, download=download)
+        download.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
