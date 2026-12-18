@@ -470,6 +470,7 @@ async def run_youtube_selftest(query: str, clients: str = "") -> None:
     Runs the real search -> stream resolution path once and fetches 5 seconds of audio with
     FFmpeg, logging each stage and the container memory. It never logs URLs or cookies.
     """
+    case_started = time.monotonic()
     logger.info("SELFTEST start: mem(current,peak)=%s", cgroup_memory_mb())
     sampler_task = asyncio.create_task(sample_memory_while_running())
     stream: dict[str, Any] | None = None
@@ -495,10 +496,11 @@ async def run_youtube_selftest(query: str, clients: str = "") -> None:
         url = str(stream["url"])
         local = bool(stream.get("local_file"))
         logger.info(
-            "SELFTEST stream ok: local_file=%s host=%s mem=%s",
+            "SELFTEST stream ok: local_file=%s host=%s mem=%s elapsed=%.1fs",
             local,
             "local" if local else urllib.parse.urlparse(url).hostname,
             cgroup_memory_mb(),
+            time.monotonic() - case_started,
         )
         command = ["ffmpeg", "-v", "error", "-t", "5"]
         headers = stream.get("http_headers") or {}
@@ -1915,9 +1917,13 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
             )
     ydl_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
     selected_client = track.get("youtube_client")
-    override_clients = [
-        part.strip() for part in str(track.get("youtube_clients") or "").split(",") if part.strip()
-    ]
+    override_spec = str(track.get("youtube_clients") or "")
+    if override_spec.startswith("nojs:"):
+        # No JS runtime: skips the slow, memory-hungry challenge solver. Only formats that do
+        # not need it (for example HLS manifests) remain available.
+        override_spec = override_spec[len("nojs:"):]
+        ydl_options["js_runtimes"] = {}
+    override_clients = [part.strip() for part in override_spec.split(",") if part.strip()]
     if override_clients:
         ydl_options["extractor_args"] = {"youtube": {"player_client": override_clients}}
     elif selected_client in YOUTUBE_FALLBACK_CLIENTS:
