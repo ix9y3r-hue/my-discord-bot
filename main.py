@@ -2006,6 +2006,29 @@ async def log_dave_status_later(voice_client: discord.VoiceClient, delay: float 
     logger.info("VOICE %s connected=%s", dave_status(voice_client), voice_client.is_connected())
 
 
+async def send_preparing_notice(
+    channel: discord.abc.Messageable | None, track: Track
+) -> discord.Message | None:
+    """YouTube preparation can take tens of seconds on small hosts; say so instead of staying silent."""
+    if channel is None:
+        return None
+    try:
+        return await channel.send(
+            f"⏳ جاري تحضير **{track.get('title') or 'الأغنية'}** من يوتيوب، قد ياخذ حتى دقيقة..."
+        )
+    except discord.DiscordException:
+        return None
+
+
+async def delete_quietly(message: discord.Message | None) -> None:
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except discord.DiscordException:
+        pass
+
+
 async def play_next(guild: discord.Guild) -> None:
     lock = voice_locks.setdefault(guild.id, asyncio.Lock())
     async with lock:
@@ -2040,7 +2063,11 @@ async def play_next(guild: discord.Guild) -> None:
                         if not stream or not stream.get("url"):
                             raise ValueError("Piped did not return a usable audio stream")
                     elif is_youtube_query(track.get("webpage", "")):
-                        stream = await resolve_youtube_stream(track)
+                        notice = await send_preparing_notice(requester_channel, track)
+                        try:
+                            stream = await resolve_youtube_stream(track)
+                        finally:
+                            await delete_quietly(notice)
                     else:
                         stream = await extract_info(track["webpage"])
                 except Exception as primary_error:
