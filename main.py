@@ -464,7 +464,7 @@ async def sample_memory_while_running(interval: float = 1.0) -> None:
         await asyncio.sleep(interval)
 
 
-async def run_youtube_selftest(query: str) -> None:
+async def run_youtube_selftest(query: str, clients: str = "") -> None:
     """Operator diagnostic, enabled only when YT_SELFTEST_QUERY is set.
 
     Runs the real search -> stream resolution path once and fetches 5 seconds of audio with
@@ -475,7 +475,13 @@ async def run_youtube_selftest(query: str) -> None:
     stream: dict[str, Any] | None = None
     try:
         track = await find_track(query)
-        logger.info("SELFTEST search ok: via_piped=%s", track.get("piped_fallback") == "true")
+        if clients:
+            track["youtube_clients"] = clients
+        logger.info(
+            "SELFTEST search ok: via_piped=%s clients=%s",
+            track.get("piped_fallback") == "true",
+            clients or "default",
+        )
         if track.get("piped_fallback") == "true":
             stream = await asyncio.to_thread(
                 get_piped_audio_stream, track["webpage"], track.get("piped_api") or None
@@ -526,8 +532,9 @@ async def run_youtube_selftest(query: str) -> None:
 
 async def run_youtube_selftests(queries: str) -> None:
     for index, query in enumerate([part.strip() for part in queries.split("|") if part.strip()], 1):
+        query, _, clients = query.partition("@@")
         logger.info("SELFTEST case %s", index)
-        await run_youtube_selftest(query)
+        await run_youtube_selftest(query.strip(), clients.strip())
 
 
 async def graceful_shutdown(signum: int) -> None:
@@ -1908,7 +1915,12 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
             )
     ydl_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
     selected_client = track.get("youtube_client")
-    if selected_client in YOUTUBE_FALLBACK_CLIENTS:
+    override_clients = [
+        part.strip() for part in str(track.get("youtube_clients") or "").split(",") if part.strip()
+    ]
+    if override_clients:
+        ydl_options["extractor_args"] = {"youtube": {"player_client": override_clients}}
+    elif selected_client in YOUTUBE_FALLBACK_CLIENTS:
         ydl_options["extractor_args"] = {"youtube": {"player_client": [selected_client]}}
     try:
         async with ytdl_lock:
