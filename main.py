@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import random
+import re
 import time
 import logging
 import os
@@ -98,6 +99,12 @@ bot = MusicBot(command_prefix=get_command_prefix, intents=intents, max_messages=
 # yt-dlp's own defaults for requests WITHOUT cookies, so they are kept in the list as
 # extra chances when YouTube shows the bot-check. A client that fails is skipped; yt-dlp
 # only errors when no client returns formats. Override with YTDLP_YOUTUBE_CLIENTS="a,b,c".
+# JS runtime for yt-dlp's YouTube challenge solver. quickjs (quickjs-ng) is far lighter than deno,
+# which matters on 512 MB plans; deno stays the default. Set YTDLP_JS_RUNTIME=quickjs to switch.
+YTDLP_JS_RUNTIME = (os.getenv("YTDLP_JS_RUNTIME", "deno").strip().lower() or "deno")
+if YTDLP_JS_RUNTIME not in {"deno", "quickjs", "node", "bun"}:
+    YTDLP_JS_RUNTIME = "deno"
+
 DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["mweb", "tv", "web_safari", "tv_samsung", "visionos"]
 
 
@@ -123,7 +130,7 @@ BASE_YTDL = {
     "verbose": os.getenv("YTDLP_VERBOSE", "").strip() == "1",
     "extractor_args": {"youtube": {"player_client": youtube_player_clients()}},
     # Let yt-dlp use Deno to solve YouTube JavaScript player challenges.
-    "js_runtimes": {"deno": {}},
+    "js_runtimes": {YTDLP_JS_RUNTIME: {}},
 }
 # --- Optional YouTube access settings -------------------------------------
 # YOUTUBE_COOKIES accepts raw Netscape cookies.txt contents from Railway.
@@ -1021,6 +1028,18 @@ async def piped_search_track(search: str) -> Track | None:
     }
 
 
+YOUTUBE_VIDEO_ID_RE = re.compile(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
+
+
+def canonical_youtube_video_url(url: str) -> str | None:
+    """Canonical watch URL for a single-video YouTube link, or None (playlists, channels...)."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.path.startswith(("/playlist", "/channel", "/@", "/c/", "/user/")):
+        return None
+    match = YOUTUBE_VIDEO_ID_RE.search(url)
+    return f"https://www.youtube.com/watch?v={match.group(1)}" if match else None
+
+
 async def find_track(
     search: str,
     status_channel: discord.abc.Messageable | None = None,
@@ -1047,6 +1066,18 @@ async def find_track(
             queries = [f"scsearch1:{search}"]
         else:
             queries = build_queries(search)
+
+    canonical_url = canonical_youtube_video_url(search) if direct_youtube_url else None
+    if canonical_url and not soundcloud_only and not youtube_is_paused():
+        # The title comes from public oEmbed, so the slow yt-dlp extraction happens once, when
+        # the track is played, instead of twice (and a metadata failure can no longer divert a
+        # working link to SoundCloud).
+        title = await youtube_title_from_oembed(canonical_url)
+        return {
+            "title": title or "أغنية من يوتيوب",
+            "webpage": canonical_url,
+            "requested_direct_youtube": "true",
+        }
 
     for query in queries:
         try:

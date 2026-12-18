@@ -24,6 +24,16 @@ RUN git clone --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdl
     && cd /root/bgutil-ytdlp-pot-provider/server \
     && deno install --allow-scripts=npm:canvas --frozen
 
+# QuickJS (quickjs-ng): a much lighter JS runtime than Deno for yt-dlp's YouTube challenge
+# solver. Used only when YTDLP_JS_RUNTIME=quickjs; Deno stays the default.
+ARG QJS_VERSION=v0.18.0
+RUN ARCH="$(uname -m)" \
+    && case "$ARCH" in aarch64|arm64) QJS=qjs-linux-aarch64 ;; *) QJS=qjs-linux-x86_64 ;; esac \
+    && python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], '/usr/local/bin/qjs')" \
+        "https://github.com/quickjs-ng/quickjs/releases/download/${QJS_VERSION}/${QJS}" \
+    && chmod +x /usr/local/bin/qjs \
+    && qjs -h | head -1
+
 RUN mkdir -p /data
 
 WORKDIR /app
