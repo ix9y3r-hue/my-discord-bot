@@ -95,17 +95,12 @@ class MusicBot(commands.Bot):
 # fetch history from Discord when needed. A smaller cache reduces idle RAM use.
 bot = MusicBot(command_prefix=get_command_prefix, intents=intents, max_messages=100)
 
-# mweb/tv/web_safari need a PO Token or a logged-in session. tv_samsung and visionos are
-# yt-dlp's own defaults for requests WITHOUT cookies, so they are kept in the list as
-# extra chances when YouTube shows the bot-check. A client that fails is skipped; yt-dlp
-# only errors when no client returns formats. Override with YTDLP_YOUTUBE_CLIENTS="a,b,c".
-# JS runtime for yt-dlp's YouTube challenge solver. quickjs (quickjs-ng) is far lighter than deno,
-# which matters on 512 MB plans; deno stays the default. Set YTDLP_JS_RUNTIME=quickjs to switch.
-YTDLP_JS_RUNTIME = (os.getenv("YTDLP_JS_RUNTIME", "deno").strip().lower() or "deno")
-if YTDLP_JS_RUNTIME not in {"deno", "quickjs", "node", "bun"}:
-    YTDLP_JS_RUNTIME = "deno"
-
-DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["mweb", "tv", "web_safari", "tv_samsung", "visionos"]
+# yt-dlp YouTube clients, in order. "web_embedded" returns playable audio for videos where the
+# tv clients only offer storyboards ("Requested format is not available"), and "default" keeps
+# yt-dlp's own current client set as the fallback (for example when embedding is disabled).
+# Neither needs a PO Token, so the PO Token server can stay off on small plans.
+# Override with YTDLP_YOUTUBE_CLIENTS="a,b,c".
+DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["web_embedded", "default"]
 
 
 def youtube_player_clients() -> list[str]:
@@ -130,7 +125,7 @@ BASE_YTDL = {
     "verbose": os.getenv("YTDLP_VERBOSE", "").strip() == "1",
     "extractor_args": {"youtube": {"player_client": youtube_player_clients()}},
     # Let yt-dlp use Deno to solve YouTube JavaScript player challenges.
-    "js_runtimes": {YTDLP_JS_RUNTIME: {}},
+    "js_runtimes": {"deno": {}},
 }
 # --- Optional YouTube access settings -------------------------------------
 # YOUTUBE_COOKIES accepts raw Netscape cookies.txt contents from Railway.
@@ -1918,43 +1913,11 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         raise RuntimeError(
             "YouTube is temporarily paused after a bot-check; using fallback sources"
         )
-    # Optional fast path: clients listed in YTDLP_FAST_CLIENTS (for example android_vr) need no
-    # JS challenge solving, so they skip the slow, memory-hungry deno step. They do not support
-    # cookies, so they run signed out. Any failure falls through to the signed-in path below,
-    # and never pauses YouTube.
-    fast_clients = [
-        part.strip() for part in os.getenv("YTDLP_FAST_CLIENTS", "").split(",") if part.strip()
-    ]
-    if fast_clients:
-        fast_options = dict(BASE_YTDL)
-        fast_options["extractor_args"] = {"youtube": {"player_client": fast_clients}}
-        try:
-            async with ytdl_lock:
-                fast_stream = await asyncio.wait_for(
-                    asyncio.to_thread(download_youtube_audio, track["webpage"], fast_options),
-                    timeout=float(os.getenv("YTDLP_FAST_TIMEOUT_SECONDS", "30")),
-                )
-            if fast_stream and fast_stream.get("url"):
-                logger.info("YouTube fast path ok (clients=%s)", ",".join(fast_clients))
-                track["local_media_dir"] = str(fast_stream.get("local_media_dir") or "")
-                track["local_media_file"] = (
-                    str(fast_stream.get("url") or "") if fast_stream.get("local_file") else ""
-                )
-                return fast_stream
-        except Exception as fast_error:
-            logger.info(
-                "YouTube fast path failed (%s); using the signed-in path",
-                type(fast_error).__name__,
-            )
     ydl_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
     selected_client = track.get("youtube_client")
-    override_spec = str(track.get("youtube_clients") or "")
-    if override_spec.startswith("nojs:"):
-        # No JS runtime: skips the slow, memory-hungry challenge solver. Only formats that do
-        # not need it (for example HLS manifests) remain available.
-        override_spec = override_spec[len("nojs:"):]
-        ydl_options["js_runtimes"] = {}
-    override_clients = [part.strip() for part in override_spec.split(",") if part.strip()]
+    override_clients = [
+        part.strip() for part in str(track.get("youtube_clients") or "").split(",") if part.strip()
+    ]
     if override_clients:
         ydl_options["extractor_args"] = {"youtube": {"player_client": override_clients}}
     elif selected_client in YOUTUBE_FALLBACK_CLIENTS:

@@ -55,26 +55,6 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
             )
         self.assertIn("403", str(ctx.exception))
 
-    def test_fast_path_success_skips_signed_in_path(self):
-        stream = {"url": "https://fast/audio", "local_file": False}
-        download = mock.Mock(return_value=stream)
-        with mock.patch.dict(os.environ, {"YTDLP_FAST_CLIENTS": "android_vr"}):
-            result = self.run_resolve(download=download)
-        self.assertEqual(result["url"], stream["url"])
-        self.assertEqual(download.call_count, 1)
-        options = download.call_args.args[1]
-        self.assertEqual(options["extractor_args"]["youtube"]["player_client"], ["android_vr"])
-
-    def test_fast_path_failure_falls_back_without_pausing(self):
-        stream = {"url": "https://signed-in/audio", "local_file": False}
-        download = mock.Mock(side_effect=[RuntimeError("Sign in to confirm you\u2019re not a bot"), stream])
-        with mock.patch.dict(os.environ, {"YTDLP_FAST_CLIENTS": "android_vr"}), \
-                mock.patch.object(main, "pause_youtube") as pause:
-            result = self.run_resolve(download=download)
-        self.assertEqual(result["url"], stream["url"])
-        self.assertEqual(download.call_count, 2)
-        pause.assert_not_called()
-
     def test_paused_youtube_skips_ytdlp(self):
         download = mock.Mock()
         with self.assertRaises(RuntimeError):

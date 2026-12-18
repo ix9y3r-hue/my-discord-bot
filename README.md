@@ -37,3 +37,17 @@
 - يجب ربط Volume بمسار `/data` في الاستضافة؛ بدون Volume ستبقى ملفات الإعدادات داخل الحاوية وقد تُفقد عند إعادة النشر.
 - روابط Spotify لا تعمل مباشرة؛ اكتب اسم الأغنية بدلًا منها.
 - إذا تعطل البحث أو التشغيل، راجع **Logs**؛ مواقع بث الموسيقى قد تغيّر آلياتها، وقد تحتاج مكتبة `yt-dlp` إلى تحديث.
+
+## Small hosts (Render Free: 0.15 vCPU, 512 MB)
+
+Optional environment variables, all inert unless set:
+
+| Variable | Purpose |
+| --- | --- |
+| `DISABLE_POT_SERVER=1` | Skip the PO Token provider (about 110 MB less RAM). The default clients (`web_embedded`, `default`) do not need it. |
+| `DENO_V8_FLAGS=--max-old-space-size=160` | Cap Deno's heap; yt-dlp's JS challenge solver peaked near 440 MB of the 512 MB limit. |
+| `YTDLP_YOUTUBE_CLIENTS=a,b,c` | Override the yt-dlp YouTube client list. |
+| `DISCORD_429_COOLDOWN_SECONDS` | Seconds to wait before one more login attempt after a Discord 429 (default 3600, `0` = wait for a manual restart). |
+| `YT_SELFTEST_QUERY="song"` | At startup run search, stream resolution and a 5 s FFmpeg fetch, logging each stage and container memory (`SELFTEST ...`). Separate cases with `\|`; append `@@client,client` to test a client list. |
+
+Notes: the signed-in JS solver needs about 25-70 s per song on 0.15 vCPU. `davey` is pinned below 0.2 in `requirements.txt` because 0.2.x makes discord.py 2.7.1 play silently.
