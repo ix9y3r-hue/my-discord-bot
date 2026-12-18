@@ -55,6 +55,28 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
             )
         self.assertIn("403", str(ctx.exception))
 
+    def test_second_client_stage_runs_only_after_the_first_fails(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        download = mock.Mock(side_effect=[RuntimeError("Requested format is not available"), stream])
+        result = self.run_resolve(download=download)
+        self.assertEqual(result["url"], stream["url"])
+        stages = [call.args[1]["extractor_args"]["youtube"]["player_client"] for call in download.call_args_list]
+        self.assertEqual(stages, [["web_embedded"], ["default"]])
+
+    def test_first_client_stage_success_skips_the_second(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        download = mock.Mock(return_value=stream)
+        self.run_resolve(download=download)
+        self.assertEqual(download.call_count, 1)
+
+    def test_bot_check_does_not_try_the_second_stage(self):
+        download = mock.Mock(side_effect=RuntimeError("Sign in to confirm you\u2019re not a bot"))
+        with mock.patch.object(main, "pause_youtube") as pause, \
+                self.assertRaises(RuntimeError):
+            self.run_resolve(download=download, piped=mock.Mock(return_value=None))
+        self.assertEqual(download.call_count, 1)
+        pause.assert_called_once()
+
     def test_paused_youtube_skips_ytdlp(self):
         download = mock.Mock()
         with self.assertRaises(RuntimeError):

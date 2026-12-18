@@ -101,6 +101,10 @@ bot = MusicBot(command_prefix=get_command_prefix, intents=intents, max_messages=
 # Neither needs a PO Token, so the PO Token server can stay off on small plans.
 # Override with YTDLP_YOUTUBE_CLIENTS="a,b,c".
 DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["web_embedded", "default"]
+# Playback tries these one stage at a time: each client family needs its own JS challenge
+# solve (about 25 s and 300 MB at 0.15 vCPU / 512 MB), so asking for both at once nearly hit
+# the memory limit. The second stage only runs when the first returns no audio.
+YOUTUBE_CLIENT_STAGES = [["web_embedded"], ["default"]]
 
 
 def youtube_player_clients() -> list[str]:
@@ -1913,23 +1917,40 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         raise RuntimeError(
             "YouTube is temporarily paused after a bot-check; using fallback sources"
         )
-    ydl_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
+    base_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
     selected_client = track.get("youtube_client")
     override_clients = [
         part.strip() for part in str(track.get("youtube_clients") or "").split(",") if part.strip()
     ]
     if override_clients:
-        ydl_options["extractor_args"] = {"youtube": {"player_client": override_clients}}
+        stages = [override_clients]
     elif selected_client in YOUTUBE_FALLBACK_CLIENTS:
-        ydl_options["extractor_args"] = {"youtube": {"player_client": [selected_client]}}
+        stages = [[selected_client]]
+    else:
+        stages = [list(stage) for stage in YOUTUBE_CLIENT_STAGES]
     try:
-        async with ytdl_lock:
-            stream = await asyncio.wait_for(
-                asyncio.to_thread(download_youtube_audio, track["webpage"], ydl_options),
-                timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
-            )
-        if not stream or not stream.get("url"):
-            raise ValueError("yt-dlp did not return a usable audio stream")
+        stream = None
+        for index, clients in enumerate(stages):
+            ydl_options = dict(base_options)
+            ydl_options["extractor_args"] = {"youtube": {"player_client": clients}}
+            try:
+                async with ytdl_lock:
+                    stream = await asyncio.wait_for(
+                        asyncio.to_thread(download_youtube_audio, track["webpage"], ydl_options),
+                        timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
+                    )
+                if not stream or not stream.get("url"):
+                    raise ValueError("yt-dlp did not return a usable audio stream")
+                break
+            except Exception as stage_error:
+                last_stage = index + 1 >= len(stages)
+                if last_stage or looks_like_youtube_block(stage_error):
+                    raise
+                logger.info(
+                    "yt-dlp clients %s gave no audio (%s); trying the next client set",
+                    ",".join(clients),
+                    type(stage_error).__name__,
+                )
     except Exception as ytdlp_error:
         if looks_like_youtube_block(ytdlp_error):
             pause_youtube(ytdlp_error)
