@@ -1939,6 +1939,24 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     return stream
 
 
+def dave_status(voice_client: discord.VoiceClient) -> str:
+    """DAVE (voice E2EE) state; ready=False while audio is playing means listeners hear silence."""
+    try:
+        connection = voice_client._connection
+        session = getattr(connection, "dave_session", None)
+        return (
+            f"dave_version={getattr(connection, 'dave_protocol_version', None)} "
+            f"ready={getattr(session, 'ready', None)}"
+        )
+    except Exception as exc:  # diagnostics only
+        return f"unavailable ({type(exc).__name__})"
+
+
+async def log_dave_status_later(voice_client: discord.VoiceClient, delay: float = 3.0) -> None:
+    await asyncio.sleep(delay)
+    logger.info("VOICE %s connected=%s", dave_status(voice_client), voice_client.is_connected())
+
+
 async def play_next(guild: discord.Guild) -> None:
     lock = voice_locks.setdefault(guild.id, asyncio.Lock())
     async with lock:
@@ -2026,6 +2044,7 @@ async def play_next(guild: discord.Guild) -> None:
                     future.add_done_callback(report_failure)
 
                 voice_client.play(source, after=after_play)
+                asyncio.create_task(log_dave_status_later(voice_client))
                 played = history.setdefault(guild.id, [])
                 if not played or played[-1] is not track:
                     played.append(track)
