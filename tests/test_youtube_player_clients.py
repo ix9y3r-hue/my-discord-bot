@@ -13,12 +13,10 @@ except ModuleNotFoundError:
 
 @unittest.skipIf(main is None, "bot dependencies (yt-dlp/Flask) are not installed")
 class YoutubePlayerClientsTests(unittest.TestCase):
-    def test_default_includes_login_free_clients(self):
+    def test_default_clients_do_not_need_a_po_token(self):
         with mock.patch.dict(os.environ, {"YTDLP_YOUTUBE_CLIENTS": ""}):
             clients = main.youtube_player_clients()
-        self.assertEqual(clients[:3], ["mweb", "tv", "web_safari"])
-        self.assertIn("tv_samsung", clients)
-        self.assertIn("visionos", clients)
+        self.assertEqual(clients, ["web_embedded", "default"])
 
     def test_env_override(self):
         with mock.patch.dict(os.environ, {"YTDLP_YOUTUBE_CLIENTS": " tv_samsung , web "}):

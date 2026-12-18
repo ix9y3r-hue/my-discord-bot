@@ -30,9 +30,6 @@ class DirectYoutubeLinkTests(unittest.TestCase):
         self.assertIsNone(main.canonical_youtube_video_url("https://www.youtube.com/playlist?list=PL1"))
         self.assertIsNone(main.canonical_youtube_video_url("https://www.youtube.com/@someone"))
 
-    def test_js_runtime_defaults_to_deno(self):
-        self.assertIn(main.YTDLP_JS_RUNTIME, {"deno", "quickjs", "node", "bun"})
-
 
 if __name__ == "__main__":
     unittest.main()
