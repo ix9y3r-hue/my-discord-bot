@@ -1,4 +1,7 @@
 discord.py[voice]>=2.7.0,<3.0.0
+# davey 0.2.x (2026-11-02) needs prepare/execute_transition calls that discord.py 2.7.1 never makes:
+# the bot joins and "plays" but listeners hear silence. Keep 0.1.x until discord.py supports 0.2.
+davey>=0.1.7,<0.2
 yt-dlp[default]
 Flask>=3.0.0,<4.0.0
 bgutil-ytdlp-pot-provider==2.0.2
