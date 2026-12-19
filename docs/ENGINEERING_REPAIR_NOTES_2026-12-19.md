@@ -37,8 +37,8 @@
 
 ## Changes prepared on this branch
 
-- Expand title search to up to five YouTube matches and retain remaining candidates for bounded retries.
-- Retry remaining YouTube title matches after extraction or playback failure before falling back to SoundCloud.
+- Expand title search to up to three YouTube matches and retain remaining candidates for bounded retries.
+- Retry up to two remaining YouTube title matches after extraction or playback failure before falling back to SoundCloud; skip those retries immediately after a YouTube bot-check pause.
 - Mark SoundCloud-only tracks and keep their fallback search on SoundCloud.
 - Apply YouTube cookies only to tracks explicitly marked as direct YouTube URL requests.
 - Remove cookie use from title-based fallback searches.
