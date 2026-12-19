@@ -812,7 +812,7 @@ class TempVoicePanel(discord.ui.View):
         try:
             # Apply the reset in one channel PATCH instead of one API request per
             # overwrite plus another request for channel settings. This reduces
-            # network traffic, rate-limit pressure, and reset latency on Railway.
+            # network traffic, rate-limit pressure, and reset latency on Render.
             overwrites = {
                 c.guild.default_role: discord.PermissionOverwrite(
                     view_channel=True,

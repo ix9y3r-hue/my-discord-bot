@@ -74,12 +74,12 @@ class MusicBot(commands.Bot):
     async def setup_hook(self) -> None:
         global ACTIVE_LOOP
         ACTIVE_LOOP = asyncio.get_running_loop()
-        # Persist temporary-room settings alongside the other bot state on Railway.
+        # Keep temporary-room settings alongside the other bot state.
         os.environ.setdefault(
             "TEMP_VOICE_CONFIG_FILE",
             os.path.join(DATA_DIR, "temp_voice_config.json"),
         )
-        # Railway sends SIGTERM for ordinary service restarts/deployments. Try to
+        # Render sends SIGTERM for ordinary service restarts/deployments. Try to
         # notify the configured Discord channel before shutting down cleanly.
         if hasattr(signal, "SIGTERM"):
             try:
@@ -473,8 +473,15 @@ async def sample_memory_while_running(interval: float = 1.0) -> None:
         await asyncio.sleep(interval)
 
 
+def configured_youtube_selftest_query() -> str:
+    """Return the diagnostic query only when an operator explicitly enables self-tests."""
+    if os.getenv("YT_SELFTEST_ENABLE", "").strip() != "1":
+        return ""
+    return os.getenv("YT_SELFTEST_QUERY", "").strip()
+
+
 async def run_youtube_selftest(query: str, clients: str = "") -> None:
-    """Operator diagnostic, enabled only when YT_SELFTEST_QUERY is set.
+    """Operator diagnostic, enabled only when YT_SELFTEST_ENABLE=1 and YT_SELFTEST_QUERY is set.
 
     Runs the real search -> stream resolution path once and fetches 5 seconds of audio with
     FFmpeg, logging each stage and the container memory. It never logs URLs or cookies.
@@ -930,8 +937,8 @@ async def extract_youtube_info_with_client(
 def build_queries(search: str) -> list[str]:
     if search.startswith(("http://", "https://")):
         return [search]
-    # Keep YouTube as the first source; use Piped before SoundCloud when blocked.
-    return [f"ytsearch1:{search}"]
+    # Fetch several title matches so an unavailable first result does not end the search.
+    return [f"ytsearch3:{search}"]
 
 
 async def youtube_title_from_oembed(url: str) -> str | None:
@@ -986,11 +993,8 @@ async def find_named_fallback(title: str, *, prefer_soundcloud: bool = False) ->
     ]
     for source_name, query in sources:
         try:
-            data = await extract_info(
-                query,
-                flat=True,
-                use_youtube_cookies=(source_name == "youtube"),
-            )
+            # Title searches must stay cookie-free; cookies are reserved for direct links.
+            data = await extract_info(query, flat=True, use_youtube_cookies=False)
         except Exception as exc:
             logger.warning("%s title search failed: %s", source_name, exc)
             continue
@@ -1095,16 +1099,68 @@ async def find_track(
             last_error = exc
             logger.warning("Search failed for %s: %s", query, exc)
             continue
+
+        extra_youtube_candidates: list[dict[str, str]] = []
         if data and data.get("entries") is not None:
-            data = next((e for e in data["entries"] if e), None)
+            entries = [entry for entry in data["entries"] if isinstance(entry, dict)]
+            if soundcloud_only:
+                data = entries[0] if entries else None
+            else:
+                candidates: list[dict[str, str]] = []
+                seen_video_ids: set[str] = set()
+                for entry in entries:
+                    webpage = (
+                        entry.get("webpage_url")
+                        or entry.get("original_url")
+                        or entry.get("url")
+                    )
+                    video_id = str(entry.get("id") or "").strip()
+                    if (
+                        (not isinstance(webpage, str) or not webpage.startswith(("http://", "https://")))
+                        and video_id
+                    ):
+                        webpage = f"https://www.youtube.com/watch?v={video_id}"
+                    if not isinstance(webpage, str) or not is_youtube_query(webpage):
+                        continue
+                    if video_id and video_id in seen_video_ids:
+                        continue
+                    if video_id:
+                        seen_video_ids.add(video_id)
+                    candidates.append({
+                        "title": str(entry.get("title") or search),
+                        "webpage": webpage,
+                    })
+                data = candidates[0] if candidates else None
+                extra_youtube_candidates = candidates[1:]
+
         if not data:
             continue
-        webpage = data.get("webpage_url") or data.get("url")
-        if not webpage:
+        webpage = (
+            data.get("webpage_url")
+            or data.get("original_url")
+            or data.get("url")
+            or data.get("webpage")
+        )
+        video_id = str(data.get("id") or "").strip()
+        if (
+            (not isinstance(webpage, str) or not webpage.startswith(("http://", "https://")))
+            and video_id and not soundcloud_only
+        ):
+            webpage = f"https://www.youtube.com/watch?v={video_id}"
+        if not isinstance(webpage, str) or not webpage.startswith(("http://", "https://")):
             continue
-        track: Track = {"title": data.get("title") or "أغنية بدون اسم", "webpage": webpage}
+        track: Track = {
+            "title": str(data.get("title") or "أغنية بدون اسم"),
+            "webpage": webpage,
+        }
         if direct_youtube_url:
             track["requested_direct_youtube"] = "true"
+        if soundcloud_only:
+            track["soundcloud_only"] = "true"
+        if extra_youtube_candidates:
+            track["youtube_candidates"] = json.dumps(
+                extra_youtube_candidates, ensure_ascii=False
+            )
         return track
 
     if soundcloud_only:
@@ -1160,6 +1216,33 @@ async def find_track(
     if last_error:
         logger.error("All searches failed", exc_info=last_error)
     raise ValueError("ما قدرت أشغل الرابط أو ألقى الأغنية في يوتيوب أو ساوند كلاود. جرّب اسمًا أوضح أو رابطًا آخر.")
+
+def next_youtube_candidate(track: Track) -> Track | None:
+    """Return the next untried YouTube title-search result, if one remains."""
+    try:
+        candidates = json.loads(track.get("youtube_candidates", "[]"))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(candidates, list):
+        return None
+    while candidates:
+        candidate = candidates.pop(0)
+        if not isinstance(candidate, dict):
+            continue
+        webpage = candidate.get("webpage")
+        if not isinstance(webpage, str) or not is_youtube_query(webpage):
+            continue
+        retry = dict(track)
+        retry["title"] = str(candidate.get("title") or track.get("title") or "أغنية بدون اسم")
+        retry["webpage"] = webpage
+        retry["youtube_candidates"] = json.dumps(candidates, ensure_ascii=False)
+        retry["fallback_stage"] = "youtube_candidate"
+        retry.pop("piped_fallback", None)
+        retry.pop("piped_api", None)
+        retry.pop("requested_direct_youtube", None)
+        return retry
+    return None
+
 
 async def send_safely(channel: discord.abc.Messageable, message: str) -> None:
     try:
@@ -2051,7 +2134,13 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         raise RuntimeError(
             "YouTube is temporarily paused after a bot-check; using fallback sources"
         )
-    base_options = dict(COOKIE_YTDL_OPTIONS or BASE_YTDL)
+    # Cookies are used only when the user supplied a direct YouTube URL.
+    # A title-search result is a normal search result, not a direct-link request.
+    use_cookies = (
+        track.get("requested_direct_youtube") == "true"
+        and COOKIE_YTDL_OPTIONS is not None
+    )
+    base_options = dict(COOKIE_YTDL_OPTIONS if use_cookies else BASE_YTDL)
     selected_client = track.get("youtube_client")
     override_clients = [
         part.strip() for part in str(track.get("youtube_clients") or "").split(",") if part.strip()
@@ -2274,12 +2363,29 @@ async def play_next(guild: discord.Guild) -> None:
                 # Do not retry the same failed YouTube track through several clients.
                 # One SoundCloud title lookup below is cheaper and avoids request loops.
                 fallback_stage = track.get("fallback_stage")
+                candidate = (
+                    next_youtube_candidate(track)
+                    if is_youtube_query(track.get("webpage", ""))
+                    and track.get("soundcloud_only") != "true"
+                    and not youtube_is_paused()
+                    else None
+                )
+                if candidate:
+                    candidate["requester"] = track.get("requester", "")
+                    queues.setdefault(guild.id, []).insert(0, (candidate, requester_channel))
+                    await send_safely(
+                        requester_channel,
+                        "تعذر تشغيل نتيجة يوتيوب الأولى؛ أجرب نتيجة أخرى بالاسم نفسه...",
+                    )
+                    continue
+
                 if fallback_stage != "soundcloud":
                     try:
                         fallback = await find_named_fallback(
                             track.get("title", ""),
                             prefer_soundcloud=(
-                                is_youtube_query(track.get("webpage", ""))
+                                track.get("soundcloud_only") == "true"
+                                or is_youtube_query(track.get("webpage", ""))
                                 or bool(track.get("requested_direct_youtube"))
                                 or fallback_stage == "youtube"
                             ),
@@ -2288,11 +2394,16 @@ async def play_next(guild: discord.Guild) -> None:
                         logger.exception("Title fallback search failed")
                         fallback = None
                     if fallback:
+                        if track.get("soundcloud_only") == "true":
+                            fallback["soundcloud_only"] = "true"
                         fallback["requester"] = track.get("requester", "")
                         queues.setdefault(guild.id, []).insert(0, (fallback, requester_channel))
                         if (
                             fallback.get("fallback_stage") == "soundcloud"
-                            and is_youtube_query(track.get("webpage", ""))
+                            and (
+                                is_youtube_query(track.get("webpage", ""))
+                                or track.get("soundcloud_only") == "true"
+                            )
                         ):
                             await send_safely(
                                 requester_channel,
@@ -2333,6 +2444,52 @@ async def advance_after_track(
     if not finished_ok:
         # A failed playback may mean the cached URL went bad; resolve it afresh next time.
         evict_cached_stream(finished_track)
+
+    # Try remaining YouTube title-search results before abandoning the title for SoundCloud.
+    if (
+        not finished_ok
+        and guild.id not in skipped_guilds
+        and is_youtube_query(finished_track.get("webpage", ""))
+        and finished_track.get("soundcloud_only") != "true"
+        and not youtube_is_paused()
+    ):
+        candidate = next_youtube_candidate(finished_track)
+        if candidate:
+            candidate["requester"] = finished_track.get("requester", "")
+            queues.setdefault(guild.id, []).insert(0, (candidate, requester_channel))
+            await send_safely(
+                requester_channel,
+                "تعذر استمرار نتيجة يوتيوب؛ أجرب نتيجة أخرى بالاسم نفسه...",
+            )
+            if now_playing.get(guild.id) is finished_track:
+                now_playing.pop(guild.id, None)
+            await play_next(guild)
+            return
+
+    # A SoundCloud-only request may retry on SoundCloud, but never on YouTube or Piped.
+    if (
+        not finished_ok
+        and guild.id not in skipped_guilds
+        and finished_track.get("soundcloud_only") == "true"
+        and finished_track.get("fallback_stage") != "soundcloud"
+    ):
+        fallback = await find_named_fallback(
+            finished_track.get("title", ""),
+            prefer_soundcloud=True,
+        )
+        if fallback:
+            fallback["soundcloud_only"] = "true"
+            fallback["requester"] = finished_track.get("requester", "")
+            queues.setdefault(guild.id, []).insert(0, (fallback, requester_channel))
+            await send_safely(
+                requester_channel,
+                "تعذر تشغيل نتيجة ساوند كلاود؛ أجرب نتيجة أخرى من ساوند كلاود فقط...",
+            )
+        if now_playing.get(guild.id) is finished_track:
+            now_playing.pop(guild.id, None)
+        await play_next(guild)
+        return
+
     # If extraction worked but FFmpeg later received a CDN 403, try one
     # external Piped stream before the existing SoundCloud fallback.
     piped_fallback_queued = False
@@ -2636,7 +2793,7 @@ async def on_ready() -> None:
         voice_watchdog.start()
     if not youtube_cookie_watchdog.is_running():
         youtube_cookie_watchdog.start()
-    selftest_query = os.getenv("YT_SELFTEST_QUERY", "").strip()
+    selftest_query = configured_youtube_selftest_query()
     if selftest_query and not getattr(bot, "_selftest_started", False):
         bot._selftest_started = True
         # Several queries may be separated by "|"; they run one after another.

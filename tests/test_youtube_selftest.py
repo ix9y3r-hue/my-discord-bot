@@ -22,6 +22,15 @@ class SelftestTests(unittest.TestCase):
         self.assertIn("SELFTEST failed: ValueError: boom", text)
         self.assertIn("SELFTEST done", text)
 
+    def test_selftest_requires_explicit_enable_flag(self):
+        with mock.patch.dict(os.environ, {"YT_SELFTEST_QUERY": "song"}, clear=True):
+            self.assertEqual(main.configured_youtube_selftest_query(), "")
+        with mock.patch.dict(os.environ, {
+            "YT_SELFTEST_QUERY": "song",
+            "YT_SELFTEST_ENABLE": "1",
+        }, clear=True):
+            self.assertEqual(main.configured_youtube_selftest_query(), "song")
+
     def test_memory_helper_never_raises(self):
         current, peak = main.cgroup_memory_mb()
         self.assertIsInstance(current, str)

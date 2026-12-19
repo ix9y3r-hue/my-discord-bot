@@ -9,13 +9,13 @@
 3. أضف البوت إلى سيرفرك بصلاحيات قراءة القنوات، إرسال الرسائل، الاتصال بالروم الصوتي والتحدث.
 4. ارفع كل ملفات هذا المجلد إلى مستودع GitHub جديد. لا ترفع توكن البوت أبدًا.
 
-## النشر على Railway أو أي استضافة Docker
+## النشر على Render أو أي استضافة Docker
 
 1. اربط مستودع GitHub بخدمة Docker.
 2. أضف متغير البيئة الإلزامي `DISCORD_TOKEN`.
-3. أضف Volume دائمًا واربطه بمسار `/data`؛ هذا المسار يحفظ إعدادات الرومات المؤقتة وإحصائيات الصوت وحالة البوت بين عمليات النشر.
+3. إذا كانت خطتك تدعم قرصًا دائمًا، اربطه بمسار `/data`. خطة Render المجانية لا توفر قرصًا دائمًا؛ لذلك ملفات الحالة داخل الحاوية قد تُفقد عند إعادة التشغيل أو النشر.
 4. أضف `YOUTUBE_COOKIES` فقط إذا كنت تستخدم كوكيز YouTube، بصيغة Netscape. لا تضع محتواها في GitHub.
-5. ابدأ النشر وتأكد من ظهور تسجيل دخول البوت وبدء خادم PO Token في السجلات.
+5. ابدأ النشر وتأكد من ظهور تسجيل دخول البوت وخادم الصحة في السجلات. خادم PO Token اختياري ويعمل فقط إذا لم يتم تعطيله وكان المسار المستخدم يحتاجه.
 
 حدود التنزيل الافتراضية: `YOUTUBE_MAX_DURATION_SECONDS=7200` (ساعتان) و`YOUTUBE_MAX_FILESIZE_MB=100` (100 ميجابايت). يمكن تعديلهما كمتغيرات بيئة.
 
@@ -48,6 +48,6 @@ Optional environment variables, all inert unless set:
 | `DENO_V8_FLAGS=--max-old-space-size=160` | Cap Deno's heap; yt-dlp's JS challenge solver peaked near 440 MB of the 512 MB limit. |
 | `YTDLP_YOUTUBE_CLIENTS=a,b,c` | Override the yt-dlp YouTube client list. |
 | `DISCORD_429_COOLDOWN_SECONDS` | Seconds to wait before one more login attempt after a Discord 429 (default 3600, `0` = wait for a manual restart). |
-| `YT_SELFTEST_QUERY="song"` | At startup run search, stream resolution and a 5 s FFmpeg fetch, logging each stage and container memory (`SELFTEST ...`). Separate cases with `\|`; append `@@client,client` to test a client list. |
+| `YT_SELFTEST_ENABLE=1` + `YT_SELFTEST_QUERY="song"` | Opt in to a startup search, stream-resolution and 5 s FFmpeg diagnostic. Disabled by default to avoid repeated CPU/RAM spikes. Separate cases with `\|`; append `@@client,client` to test a client list. |
 
 Notes: the signed-in JS solver needs about 20-25 s per song on 0.15 vCPU (`default` clients; `web_embedded` is the slower fallback at about 45 s). `davey` is pinned below 0.2 in `requirements.txt` because 0.2.x makes discord.py 2.7.1 play silently.
