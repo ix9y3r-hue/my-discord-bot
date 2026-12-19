@@ -2143,10 +2143,11 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         ) and YOUTUBE_COOKIE_PROFILES
         else None
     )
+    # A remembered profile must not silently authenticate ordinary title searches.
+    # Title searches start cookie-free; the profile pool is consulted only after a bot-check.
     use_cookies = bool(initial_cookie) and (
         track.get("requested_direct_youtube") == "true"
         or force_local_download
-        or preferred_cookie is not None
     )
     base_options = dict(BASE_YTDL)
     if use_cookies and initial_cookie is not None:
@@ -2202,62 +2203,63 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                     (time.monotonic() - stage_started) * 1000,
                     (str(stage_error).splitlines() or [""])[0][:160],
                 )
-                # Rotate through every configured profile immediately after a failed
-                # extraction. The successful profile becomes the first choice next time.
-                tried_cookie_ids = {initial_cookie["id"]} if use_cookies and initial_cookie else set()
-                cookie_profiles = order_cookie_profiles(
-                    YOUTUBE_COOKIE_PROFILES,
-                    preferred_cookie["id"] if preferred_cookie else None,
-                )
-                cookie_success = False
-                for cookie_profile in cookie_profiles:
-                    if cookie_profile["id"] in tried_cookie_ids:
-                        continue
-                    cookie_options = dict(BASE_YTDL)
-                    cookie_options["cookiefile"] = cookie_profile["path"]
-                    cookie_options["extractor_args"] = {
-                        "youtube": {"player_client": clients}
-                    }
-                    cookie_started = time.monotonic()
-                    try:
-                        async with ytdl_lock:
-                            cookie_stream = await asyncio.wait_for(
-                                asyncio.to_thread(
-                                    download_youtube_audio,
-                                    track["webpage"],
-                                    cookie_options,
-                                    force_download=True,
-                                ),
-                                timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
+                # Only a bot-check justifies authenticated retries for a title search.
+                # Format/HTTP failures move to the next client or Piped without cycling cookies.
+                if looks_like_youtube_block(stage_error):
+                    tried_cookie_ids = {initial_cookie["id"]} if use_cookies and initial_cookie else set()
+                    cookie_profiles = order_cookie_profiles(
+                        YOUTUBE_COOKIE_PROFILES,
+                        preferred_cookie["id"] if preferred_cookie else None,
+                    )
+                    cookie_success = False
+                    for cookie_profile in cookie_profiles:
+                        if cookie_profile["id"] in tried_cookie_ids:
+                            continue
+                        cookie_options = dict(BASE_YTDL)
+                        cookie_options["cookiefile"] = cookie_profile["path"]
+                        cookie_options["extractor_args"] = {
+                            "youtube": {"player_client": clients}
+                        }
+                        cookie_started = time.monotonic()
+                        try:
+                            async with ytdl_lock:
+                                cookie_stream = await asyncio.wait_for(
+                                    asyncio.to_thread(
+                                        download_youtube_audio,
+                                        track["webpage"],
+                                        cookie_options,
+                                        force_download=True,
+                                    ),
+                                    timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
+                                )
+                            if not cookie_stream or not cookie_stream.get("url"):
+                                raise ValueError("Cookie profile returned no playable audio")
+                            stream = cookie_stream
+                            use_cookies = True
+                            initial_cookie = cookie_profile
+                            save_preferred_cookie_id(
+                                YOUTUBE_COOKIE_PREFERENCE_FILE, cookie_profile["id"]
                             )
-                        if not cookie_stream or not cookie_stream.get("url"):
-                            raise ValueError("Cookie profile returned no playable audio")
-                        stream = cookie_stream
-                        use_cookies = True
-                        initial_cookie = cookie_profile
-                        save_preferred_cookie_id(
-                            YOUTUBE_COOKIE_PREFERENCE_FILE, cookie_profile["id"]
-                        )
-                        logger.warning(
-                            "YT_COOKIE_RETRY video=%s result=ok profile=%s clients=%s local_file=%s elapsed_ms=%d",
-                            youtube_video_id(track.get("webpage", "")),
-                            cookie_profile["id"],
-                            ",".join(clients),
-                            bool(stream.get("local_file")),
-                            (time.monotonic() - cookie_started) * 1000,
-                        )
-                        cookie_success = True
+                            logger.warning(
+                                "YT_COOKIE_RETRY video=%s result=ok profile=%s clients=%s local_file=%s elapsed_ms=%d",
+                                youtube_video_id(track.get("webpage", "")),
+                                cookie_profile["id"],
+                                ",".join(clients),
+                                bool(stream.get("local_file")),
+                                (time.monotonic() - cookie_started) * 1000,
+                            )
+                            cookie_success = True
+                            break
+                        except Exception as cookie_error:
+                            logger.warning(
+                                "YT_COOKIE_RETRY video=%s result=%s profile=%s elapsed_ms=%d",
+                                youtube_video_id(track.get("webpage", "")),
+                                type(cookie_error).__name__,
+                                cookie_profile["id"],
+                                (time.monotonic() - cookie_started) * 1000,
+                            )
+                    if cookie_success:
                         break
-                    except Exception as cookie_error:
-                        logger.warning(
-                            "YT_COOKIE_RETRY video=%s result=%s profile=%s elapsed_ms=%d",
-                            youtube_video_id(track.get("webpage", "")),
-                            type(cookie_error).__name__,
-                            cookie_profile["id"],
-                            (time.monotonic() - cookie_started) * 1000,
-                        )
-                if cookie_success:
-                    break
 
                 last_stage = index + 1 >= len(stages)
                 if last_stage or looks_like_youtube_block(stage_error):
