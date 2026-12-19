@@ -27,6 +27,12 @@ from youtube_local_download import (
     cleanup_local_download,
     download_youtube_audio,
 )
+from youtube_cookie_pool import (
+    load_cookie_profiles,
+    load_preferred_cookie_id,
+    order_cookie_profiles,
+    save_preferred_cookie_id,
+)
 from discord.ext import commands, tasks
 from flask import Flask
 
@@ -142,39 +148,27 @@ if _yt_proxy:
     BASE_YTDL["proxy"] = _yt_proxy
     BASE_YTDL.pop("source_address", None)
 
-YOUTUBE_COOKIE_FILE: str | None = None
-_raw_youtube_cookies = os.getenv("YOUTUBE_COOKIES", "")
-_legacy_youtube_cookies_b64 = os.getenv("YT_COOKIES_B64", "").strip()
-YOUTUBE_COOKIES_CONFIGURED = bool(_raw_youtube_cookies.strip() or _legacy_youtube_cookies_b64)
-try:
-    _cookie_bytes: bytes | None = None
-    if _raw_youtube_cookies.strip():
-        _cookie_bytes = _raw_youtube_cookies.encode("utf-8")
-    elif _legacy_youtube_cookies_b64:
-        _cookie_bytes = base64.b64decode(_legacy_youtube_cookies_b64, validate=True)
+YOUTUBE_COOKIE_PROFILES = load_cookie_profiles(DATA_DIR)
+YOUTUBE_COOKIES_CONFIGURED = bool(YOUTUBE_COOKIE_PROFILES)
+YOUTUBE_COOKIE_FILE: str | None = (
+    YOUTUBE_COOKIE_PROFILES[0]["path"] if YOUTUBE_COOKIE_PROFILES else None
+)
+YOUTUBE_COOKIE_PREFERENCE_FILE = os.path.join(
+    DATA_DIR, "youtube_cookie_preference.json"
+)
 
-    if _cookie_bytes:
-        _cookie_text = _cookie_bytes.decode("utf-8-sig")
-        _cookie_rows = [
-            row for row in _cookie_text.splitlines()
-            if row.strip() and not row.lstrip().startswith("#")
-        ]
-        if not _cookie_rows or not any("\t" in row for row in _cookie_rows):
-            raise ValueError("Cookie file is not in Netscape cookies.txt format")
 
-        os.makedirs(DATA_DIR, exist_ok=True)
-        YOUTUBE_COOKIE_FILE = os.path.join(DATA_DIR, "yt_cookies.txt")
-        with open(YOUTUBE_COOKIE_FILE, "wb") as _cookie_file:
-            _cookie_file.write(_cookie_bytes)
-        try:
-            os.chmod(YOUTUBE_COOKIE_FILE, 0o600)
-        except OSError:
-            pass
-except Exception:
-    YOUTUBE_COOKIE_FILE = None
-    logging.getLogger("discord_music_bot").warning(
-        "YouTube cookies could not be loaded; continuing without cookies"
+def preferred_youtube_cookie_profile() -> dict[str, str] | None:
+    valid_ids = {profile["id"] for profile in YOUTUBE_COOKIE_PROFILES}
+    preferred_id = load_preferred_cookie_id(
+        YOUTUBE_COOKIE_PREFERENCE_FILE, valid_ids
     )
+    return next(
+        (profile for profile in YOUTUBE_COOKIE_PROFILES if profile["id"] == preferred_id),
+        None,
+    )
+
+
 
 # Keep cookies isolated to direct YouTube links, matching the previously working setup.
 COOKIE_YTDL_OPTIONS = (
@@ -2135,14 +2129,22 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         raise RuntimeError(
             "YouTube is temporarily paused after a bot-check; using fallback sources"
         )
-    # Keep the low-cost unauthenticated attempt first for ordinary title searches.
-    # If YouTube bot-checks that selected result, retry that exact video once with
-    # the valid account cookies already configured on Render.
-    use_cookies = (
-        (track.get("requested_direct_youtube") == "true" or force_local_download)
-        and COOKIE_YTDL_OPTIONS is not None
+    # Reuse the last profile that actually played audio. Until a profile succeeds,
+    # ordinary title searches keep the fast cookie-free first attempt.
+    preferred_cookie = preferred_youtube_cookie_profile()
+    initial_cookie = preferred_cookie or (
+        YOUTUBE_COOKIE_PROFILES[0]
+        if track.get("requested_direct_youtube") == "true" and YOUTUBE_COOKIE_PROFILES
+        else None
     )
-    base_options = dict(COOKIE_YTDL_OPTIONS if use_cookies else BASE_YTDL)
+    use_cookies = bool(initial_cookie) and (
+        track.get("requested_direct_youtube") == "true"
+        or force_local_download
+        or preferred_cookie is not None
+    )
+    base_options = dict(BASE_YTDL)
+    if use_cookies and initial_cookie is not None:
+        base_options["cookiefile"] = initial_cookie["path"]
     selected_client = track.get("youtube_client")
     override_clients = [
         part.strip() for part in str(track.get("youtube_clients") or "").split(",") if part.strip()
@@ -2172,10 +2174,15 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                     )
                 if not stream or not stream.get("url"):
                     raise ValueError("yt-dlp did not return a usable audio stream")
+                if use_cookies and initial_cookie is not None:
+                    save_preferred_cookie_id(
+                        YOUTUBE_COOKIE_PREFERENCE_FILE, initial_cookie["id"]
+                    )
                 logger.info(
-                    "YT_RESOLVE video=%s clients=%s result=ok stage_ms=%d total_ms=%d",
+                    "YT_RESOLVE video=%s clients=%s result=ok cookie_profile=%s stage_ms=%d total_ms=%d",
                     youtube_video_id(track.get("webpage", "")),
                     ",".join(clients),
+                    initial_cookie["id"] if use_cookies and initial_cookie else "none",
                     (time.monotonic() - stage_started) * 1000,
                     (time.monotonic() - resolve_started) * 1000,
                 )
@@ -2189,12 +2196,19 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                     (time.monotonic() - stage_started) * 1000,
                     (str(stage_error).splitlines() or [""])[0][:160],
                 )
-                if (
-                    looks_like_youtube_block(stage_error)
-                    and not use_cookies
-                    and COOKIE_YTDL_OPTIONS is not None
-                ):
-                    cookie_options = dict(COOKIE_YTDL_OPTIONS)
+                # Rotate through every configured profile immediately after a failed
+                # extraction. The successful profile becomes the first choice next time.
+                tried_cookie_ids = {initial_cookie["id"]} if use_cookies and initial_cookie else set()
+                cookie_profiles = order_cookie_profiles(
+                    YOUTUBE_COOKIE_PROFILES,
+                    preferred_cookie["id"] if preferred_cookie else None,
+                )
+                cookie_success = False
+                for cookie_profile in cookie_profiles:
+                    if cookie_profile["id"] in tried_cookie_ids:
+                        continue
+                    cookie_options = dict(BASE_YTDL)
+                    cookie_options["cookiefile"] = cookie_profile["path"]
                     cookie_options["extractor_args"] = {
                         "youtube": {"player_client": clients}
                     }
@@ -2211,25 +2225,33 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                                 timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
                             )
                         if not cookie_stream or not cookie_stream.get("url"):
-                            raise ValueError("Cookie-authenticated retry returned no playable audio")
+                            raise ValueError("Cookie profile returned no playable audio")
                         stream = cookie_stream
                         use_cookies = True
+                        initial_cookie = cookie_profile
+                        save_preferred_cookie_id(
+                            YOUTUBE_COOKIE_PREFERENCE_FILE, cookie_profile["id"]
+                        )
                         logger.warning(
-                            "YT_COOKIE_RETRY video=%s result=ok clients=%s local_file=%s elapsed_ms=%d",
+                            "YT_COOKIE_RETRY video=%s result=ok profile=%s clients=%s local_file=%s elapsed_ms=%d",
                             youtube_video_id(track.get("webpage", "")),
+                            cookie_profile["id"],
                             ",".join(clients),
                             bool(stream.get("local_file")),
                             (time.monotonic() - cookie_started) * 1000,
                         )
+                        cookie_success = True
                         break
                     except Exception as cookie_error:
                         logger.warning(
-                            "YT_COOKIE_RETRY video=%s result=%s elapsed_ms=%d",
+                            "YT_COOKIE_RETRY video=%s result=%s profile=%s elapsed_ms=%d",
                             youtube_video_id(track.get("webpage", "")),
                             type(cookie_error).__name__,
+                            cookie_profile["id"],
                             (time.monotonic() - cookie_started) * 1000,
                         )
-                        raise stage_error
+                if cookie_success:
+                    break
 
                 last_stage = index + 1 >= len(stages)
                 if last_stage or looks_like_youtube_block(stage_error):
