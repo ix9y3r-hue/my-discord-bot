@@ -10,7 +10,6 @@ import shlex
 import shutil
 import signal
 import socket
-import urllib.error
 import urllib.parse
 import urllib.request
 from threading import Thread
@@ -98,16 +97,17 @@ class MusicBot(commands.Bot):
 # fetch history from Discord when needed. A smaller cache reduces idle RAM use.
 bot = MusicBot(command_prefix=get_command_prefix, intents=intents, max_messages=100)
 
-# yt-dlp YouTube clients, in order. "web_embedded" returns playable audio for videos where the
-# tv clients only offer storyboards ("Requested format is not available"), and "default" keeps
-# yt-dlp's own current client set as the fallback (for example when embedding is disabled).
+# yt-dlp YouTube clients, in order. "default" is yt-dlp's own current client set (it already
+# includes a web_embedded fallback); an explicit tv_downgraded,tv list returned no audio for some
+# videos ("Requested format is not available"), so it is not used.
 # Neither needs a PO Token, so the PO Token server can stay off on small plans.
 # Override with YTDLP_YOUTUBE_CLIENTS="a,b,c".
-DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["web_embedded", "default"]
+DEFAULT_YOUTUBE_PLAYER_CLIENTS = ["default", "web_embedded"]
 # Playback tries these one stage at a time: each client family needs its own JS challenge
-# solve (about 25 s and 300 MB at 0.15 vCPU / 512 MB), so asking for both at once nearly hit
-# the memory limit. The second stage only runs when the first returns no audio.
-YOUTUBE_CLIENT_STAGES = [["web_embedded"], ["default"]]
+# solve (about 300 MB at 0.15 vCPU / 512 MB), so asking for both at once nearly hit the memory
+# limit. Measured on Render: "default" resolves in 21-25 s, "web_embedded" in 42-45 s, so the
+# faster one goes first and the second stage only runs when the first returns no audio.
+YOUTUBE_CLIENT_STAGES = [["default"], ["web_embedded"]]
 
 
 def youtube_player_clients() -> list[str]:
@@ -2038,23 +2038,6 @@ def evict_cached_stream(track: Track) -> None:
         _stream_cache.pop(video_id, None)
 
 
-def youtube_embeddable_sync(video_id: str) -> bool | None:
-    """False when the owner disabled embedding (public oEmbed answers 401/403), None if unknown."""
-    endpoint = "https://www.youtube.com/oembed?" + urllib.parse.urlencode(
-        {"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"}
-    )
-    request = urllib.request.Request(
-        endpoint, headers={"User-Agent": "Mozilla/5.0 (compatible; MusicBot/1.0)"}
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return True if response.status == 200 else None
-    except urllib.error.HTTPError as exc:
-        return False if exc.code in (401, 403) else None
-    except Exception:
-        return None
-
-
 async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     """Resolve playable audio for a YouTube track: yt-dlp first, then Piped."""
     cached = get_cached_stream(track)
@@ -2079,11 +2062,6 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         stages = [[selected_client]]
     else:
         stages = [list(stage) for stage in YOUTUBE_CLIENT_STAGES]
-        video_id = youtube_video_id(track.get("webpage", ""))
-        if video_id and await asyncio.to_thread(youtube_embeddable_sync, video_id) is False:
-            # web_embedded cannot play these videos; trying it first cost ~45 s before failing.
-            logger.info("YT_RESOLVE video=%s embeddable=False skipping web_embedded", video_id)
-            stages = [stage for stage in stages if stage != ["web_embedded"]] or stages
     try:
         stream = None
         for index, clients in enumerate(stages):

@@ -16,7 +16,7 @@ class YoutubePlayerClientsTests(unittest.TestCase):
     def test_default_clients_do_not_need_a_po_token(self):
         with mock.patch.dict(os.environ, {"YTDLP_YOUTUBE_CLIENTS": ""}):
             clients = main.youtube_player_clients()
-        self.assertEqual(clients, ["web_embedded", "default"])
+        self.assertEqual(clients, ["default", "web_embedded"])
 
     def test_env_override(self):
         with mock.patch.dict(os.environ, {"YTDLP_YOUTUBE_CLIENTS": " tv_samsung , web "}):
