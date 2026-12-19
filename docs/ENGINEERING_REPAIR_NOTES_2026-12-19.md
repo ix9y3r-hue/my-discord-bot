@@ -26,12 +26,14 @@
 - Logs contain an FFmpeg process exit code of -9. The reason is not established by that line alone; do not label it OOM without correlating the matching Render event/metrics.
 - DAVE diagnostics include both `ready=False` and later `ready=True`. A ready=True log is not proof that the user heard audio. Real listener confirmation is still required.
 - A five-second FFmpeg fetch completed with return code 0 in the self-test. This proves the media URL could be fetched by FFmpeg, not that Discord listeners heard it.
+- Render has the `YT_SELFTEST_QUERY` environment key and logs show startup self-tests were running. The branch now requires a separate `YT_SELFTEST_ENABLE=1` opt-in so a leftover query cannot consume CPU/RAM on every restart.
+- README previously told the user to attach a persistent `/data` volume without distinguishing Render Free. The instructions now state that the free plan has no persistent disk and state files may be lost on restart/deploy.
 - `start.sh` starts the PO Token provider unless `DISABLE_POT_SERVER=1`. The Render environment contains that variable name, but the value was not exposed by the read-only audit. Deno process memory was observed; its exact role in each sample is not conclusively separated between the provider and yt-dlp JS runtime.
 - Cookie contents and Discord credentials were not read or copied into this note.
 
 ## CI history
 
-- First GitHub Actions run installed all application requirements and executed the full test suite (72 tests; no playback-test skips). It caught one regression in the new candidate-normalization path: normalized candidates stored the URL under `webpage`, while the common selection code initially read only yt-dlp's original URL keys. That lookup was corrected in the next branch commit. The corrected commit still needs a fresh CI run.
+- First GitHub Actions run installed all application requirements and executed the full test suite (72 tests; no playback-test skips). It caught one regression in the new candidate-normalization path: normalized candidates stored the URL under `webpage`, while the common selection code initially read only yt-dlp's original URL keys. That lookup was corrected in the next branch commit. The candidate URL normalization fix was included in the next commit. The later self-test opt-in change also needs to be covered by the next fresh CI run.
 
 ## Changes prepared on this branch
 
@@ -41,6 +43,7 @@
 - Apply YouTube cookies only to tracks explicitly marked as direct YouTube URL requests.
 - Remove cookie use from title-based fallback searches.
 - Install the full application requirements in CI so core tests are not silently skipped for missing yt-dlp/Flask.
+- Make the heavy startup self-test explicitly opt-in with `YT_SELFTEST_ENABLE=1`.
 
 ## Not yet proven / remaining checks
 
