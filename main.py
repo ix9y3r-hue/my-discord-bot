@@ -228,6 +228,41 @@ def get_fallback_ytdl(client: str, *, flat: bool = False) -> yt_dlp.YoutubeDL:
 
 ytdl_lock = asyncio.Lock()
 
+async def run_ytdlp_serialized(
+    function: Any,
+    *args: Any,
+    timeout: float,
+    **kwargs: Any,
+) -> Any:
+    """Run one blocking yt-dlp job at a time, retaining the lock after timeout.
+
+    Cancelling asyncio.to_thread() does not stop its worker thread. Shield the
+    worker and transfer lock release to a cleanup task when the caller times out
+    or is cancelled, so a later request cannot overlap the still-running job.
+    """
+    await ytdl_lock.acquire()
+    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        result = await asyncio.wait_for(asyncio.shield(worker), timeout=timeout)
+    except BaseException:
+        if worker.done():
+            ytdl_lock.release()
+        else:
+            async def release_after_worker() -> None:
+                try:
+                    await worker
+                except BaseException:
+                    pass
+                finally:
+                    ytdl_lock.release()
+
+            asyncio.create_task(release_after_worker())
+        raise
+    else:
+        ytdl_lock.release()
+        return result
+
+
 FFMPEG_BEFORE = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 FFMPEG_OPTIONS_AFTER = "-vn"
 INTRO_SOUND_FILE = os.getenv("INTRO_SOUND_FILE", "join_sound.mp3")
@@ -899,36 +934,38 @@ async def extract_info(
         logger.warning("Direct YouTube request requested cookies, but no valid cookie file is configured")
     if is_youtube_query(query) and youtube_is_paused():
         raise RuntimeError("YouTube is temporarily paused after a bot-check; using SoundCloud")
-    async with ytdl_lock:
-        search_started = time.monotonic()
-        try:
-            result = await asyncio.wait_for(
-                asyncio.to_thread(default_ydl.extract_info, query, download=False),
-                timeout=EXTRACT_TIMEOUT,
-            )
-            logger.info(
-                "SEARCH_TIMING flat=%s ms=%d", flat, (time.monotonic() - search_started) * 1000
-            )
-            return result
-        except Exception as extraction_error:
-            if is_youtube_query(query) and looks_like_youtube_block(extraction_error):
-                pause_youtube(extraction_error)
-            logger.warning(
-                "Media extraction failed; handing off to the single fallback path: %s",
-                extraction_error,
-            )
-            raise
+    search_started = time.monotonic()
+    try:
+        result = await run_ytdlp_serialized(
+            default_ydl.extract_info,
+            query,
+            download=False,
+            timeout=EXTRACT_TIMEOUT,
+        )
+        logger.info(
+            "SEARCH_TIMING flat=%s ms=%d", flat, (time.monotonic() - search_started) * 1000
+        )
+        return result
+    except Exception as extraction_error:
+        if is_youtube_query(query) and looks_like_youtube_block(extraction_error):
+            pause_youtube(extraction_error)
+        logger.warning(
+            "Media extraction failed; handing off to the single fallback path: %s",
+            extraction_error,
+        )
+        raise
 
 async def extract_youtube_info_with_client(
     query: str, client: str
 ) -> dict[str, Any] | None:
     """Extract a fresh stream using one explicit alternate YouTube player client."""
     ydl = get_fallback_ytdl(client, flat=False)
-    async with ytdl_lock:
-        return await asyncio.wait_for(
-            asyncio.to_thread(ydl.extract_info, query, download=False),
-            timeout=EXTRACT_TIMEOUT,
-        )
+    return await run_ytdlp_serialized(
+        ydl.extract_info,
+        query,
+        download=False,
+        timeout=EXTRACT_TIMEOUT,
+    )
 
 
 def build_queries(search: str) -> list[str]:
@@ -2169,16 +2206,13 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
             ydl_options["extractor_args"] = {"youtube": {"player_client": clients}}
             stage_started = time.monotonic()
             try:
-                async with ytdl_lock:
-                    stream = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            download_youtube_audio,
-                            track["webpage"],
-                            ydl_options,
-                            force_download=force_local_download,
-                        ),
-                        timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
-                    )
+                stream = await run_ytdlp_serialized(
+                    download_youtube_audio,
+                    track["webpage"],
+                    ydl_options,
+                    force_download=force_local_download,
+                    timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
+                )
                 if not stream or not stream.get("url"):
                     raise ValueError("yt-dlp did not return a usable audio stream")
                 if use_cookies and initial_cookie is not None:
@@ -2222,16 +2256,13 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                         }
                         cookie_started = time.monotonic()
                         try:
-                            async with ytdl_lock:
-                                cookie_stream = await asyncio.wait_for(
-                                    asyncio.to_thread(
-                                        download_youtube_audio,
-                                        track["webpage"],
-                                        cookie_options,
-                                        force_download=True,
-                                    ),
-                                    timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
-                                )
+                            cookie_stream = await run_ytdlp_serialized(
+                                download_youtube_audio,
+                                track["webpage"],
+                                cookie_options,
+                                force_download=True,
+                                timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
+                            )
                             if not cookie_stream or not cookie_stream.get("url"):
                                 raise ValueError("Cookie profile returned no playable audio")
                             stream = cookie_stream
