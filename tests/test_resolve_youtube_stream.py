@@ -24,6 +24,25 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
                 mock.patch.object(main, "get_piped_audio_stream", patches.get("piped", mock.Mock())):
             return asyncio.run(main.resolve_youtube_stream(self.track))
 
+    def test_title_search_result_does_not_inherit_youtube_cookies(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        cookie_options = {"cookiefile": "/tmp/test-cookies.txt", "format": "bestaudio/best"}
+        download = mock.Mock(return_value=stream)
+        with mock.patch.object(main, "COOKIE_YTDL_OPTIONS", cookie_options):
+            self.run_resolve(download=download)
+        options = download.call_args.args[1]
+        self.assertNotIn("cookiefile", options)
+
+    def test_direct_youtube_link_uses_cookies_when_configured(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        cookie_options = {"cookiefile": "/tmp/test-cookies.txt", "format": "bestaudio/best"}
+        self.track["requested_direct_youtube"] = "true"
+        download = mock.Mock(return_value=stream)
+        with mock.patch.object(main, "COOKIE_YTDL_OPTIONS", cookie_options):
+            self.run_resolve(download=download)
+        options = download.call_args.args[1]
+        self.assertEqual(options.get("cookiefile"), "/tmp/test-cookies.txt")
+
     def test_ytdlp_success_returns_stream_without_piped(self):
         stream = {"url": "https://example/audio", "local_file": False}
         piped = mock.Mock()
