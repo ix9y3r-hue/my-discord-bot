@@ -74,12 +74,12 @@ class MusicBot(commands.Bot):
     async def setup_hook(self) -> None:
         global ACTIVE_LOOP
         ACTIVE_LOOP = asyncio.get_running_loop()
-        # Persist temporary-room settings alongside the other bot state on Railway.
+        # Keep temporary-room settings alongside the other bot state.
         os.environ.setdefault(
             "TEMP_VOICE_CONFIG_FILE",
             os.path.join(DATA_DIR, "temp_voice_config.json"),
         )
-        # Railway sends SIGTERM for ordinary service restarts/deployments. Try to
+        # Render sends SIGTERM for ordinary service restarts/deployments. Try to
         # notify the configured Discord channel before shutting down cleanly.
         if hasattr(signal, "SIGTERM"):
             try:
