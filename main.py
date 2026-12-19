@@ -2123,7 +2123,8 @@ def evict_cached_stream(track: Track) -> None:
 
 async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     """Resolve playable audio for a YouTube track: yt-dlp first, then Piped."""
-    cached = get_cached_stream(track)
+    force_local_download = track.get("force_local_download") == "true"
+    cached = None if force_local_download else get_cached_stream(track)
     if cached is not None:
         track["local_media_dir"] = ""
         track["local_media_file"] = ""
@@ -2137,7 +2138,6 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     # Keep the low-cost unauthenticated attempt first for ordinary title searches.
     # If YouTube bot-checks that selected result, retry that exact video once with
     # the valid account cookies already configured on Render.
-    force_local_download = track.get("force_local_download") == "true"
     use_cookies = (
         (track.get("requested_direct_youtube") == "true" or force_local_download)
         and COOKIE_YTDL_OPTIONS is not None
