@@ -27,6 +27,17 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
                 mock.patch.object(main, "get_piped_audio_stream", patches.get("piped", mock.Mock())):
             return asyncio.run(main.resolve_youtube_stream(self.track))
 
+    def test_preferred_cookie_is_not_used_on_successful_title_search(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        profile = {"id": "2", "path": "/tmp/preferred-cookies.txt"}
+        download = mock.Mock(return_value=stream)
+        with mock.patch.object(main, "YOUTUBE_COOKIE_PROFILES", [profile]), \
+                mock.patch.object(main, "preferred_youtube_cookie_profile", return_value=profile):
+            result = self.run_resolve(download=download)
+        self.assertEqual(result["url"], stream["url"])
+        self.assertEqual(download.call_count, 1)
+        self.assertNotIn("cookiefile", download.call_args.args[1])
+
     def test_title_search_retries_same_video_with_cookies_after_bot_check(self):
         stream = {"url": "/tmp/audio.webm", "local_file": True, "local_media_dir": "/tmp/audio"}
         cookie_options = {"cookiefile": "/tmp/test-cookies.txt", "format": "bestaudio/best"}
