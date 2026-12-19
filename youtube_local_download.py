@@ -6,11 +6,16 @@ This helper lets yt-dlp perform the media request and gives FFmpeg a local file.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
+
+
+logger = logging.getLogger("discord_music_bot.youtube_download")
 
 
 def _candidate_paths(info: Any) -> list[str]:
@@ -78,9 +83,19 @@ def download_youtube_audio(
     ydl = None
     try:
         ydl = ydl_factory(options)
+        clients = (
+            (options.get("extractor_args") or {}).get("youtube", {}).get("player_client")
+        )
+        t0 = time.monotonic()
         # Extract once without downloading so live streams keep their existing
         # direct-stream behavior instead of waiting forever for a live recording.
         raw_info = ydl.extract_info(url, download=False, process=False)
+        t1 = time.monotonic()
+        logger.info(
+            "YT_TIMING extract_ms=%d clients=%s",
+            (t1 - t0) * 1000,
+            ",".join(clients) if clients else "default",
+        )
         if not isinstance(raw_info, dict):
             raise RuntimeError("yt-dlp returned no video information")
 
@@ -110,6 +125,7 @@ def download_youtube_audio(
         # FFmpeg can start immediately when yt-dlp supplies a usable direct URL
         # together with the headers required by that URL.
         info = ydl.process_ie_result(raw_info, download=False)
+        logger.info("YT_TIMING select_format_ms=%d", (time.monotonic() - t1) * 1000)
         if (
             isinstance(info, dict)
             and isinstance(info.get("url"), str)

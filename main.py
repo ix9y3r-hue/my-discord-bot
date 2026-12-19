@@ -88,6 +88,8 @@ class MusicBot(commands.Bot):
                 logger.exception("Could not register graceful shutdown handler")
         # Load the temporary voice-room feature before connecting to Discord.
         await self.load_extension("temp_voice")
+        # Fixed custom_ids make the player panel persistent across restarts.
+        self.add_view(PlayerView())
 
 
 # Keep a bounded Discord message cache. The bot does not use cached message
@@ -1658,18 +1660,32 @@ def player_footer_text(guild_id: int) -> str:
 
 
 class PlayerView(discord.ui.View):
-    def __init__(self, guild_id: int, embed: discord.Embed) -> None:
+    """Player panel buttons.
+
+    The view is stateless: fixed custom_ids, the guild comes from the interaction and the embed
+    from the message. That lets setup_hook register it with bot.add_view(), so panels posted
+    before a restart keep answering instead of showing "This interaction failed".
+    """
+
+    def __init__(self, guild_id: int | None = None) -> None:
         super().__init__(timeout=None)
-        self.guild_id = guild_id
-        self.embed = embed
-        if guild_id in repeat_guilds or guild_id in queue_repeat_guilds:
+        if guild_id is not None and guild_id in queue_repeat_guilds:
             self.repeat_button.style = discord.ButtonStyle.danger
+        elif guild_id is not None and guild_id in repeat_guilds:
+            self.repeat_button.style = discord.ButtonStyle.primary
         else:
             self.repeat_button.style = discord.ButtonStyle.secondary
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         voice_client = interaction.guild.voice_client if interaction.guild else None
         user_voice = getattr(interaction.user, "voice", None)
+        logger.info(
+            "PLAYER_CHECK guild=%s user=%s voice=%s bot_voice=%s",
+            interaction.guild.id if interaction.guild else None,
+            interaction.user.id,
+            getattr(user_voice, "channel", None),
+            getattr(voice_client, "channel", None),
+        )
         if (
             not voice_client
             or not user_voice
@@ -1681,26 +1697,30 @@ class PlayerView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="السابق", emoji="⏮️", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(
+        label="السابق", emoji="⏮️", style=discord.ButtonStyle.secondary, row=0,
+        custom_id="player:previous",
+    )
     async def previous_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
+        guild_id = interaction.guild.id
         voice_client = interaction.guild.voice_client
-        current = now_playing.get(self.guild_id)
+        current = now_playing.get(guild_id)
         if not voice_client or not current:
             await interaction.response.send_message(
                 "ما فيه أغنية تعمل حاليًا.", ephemeral=True
             )
             return
-        played = history.setdefault(self.guild_id, [])
+        played = history.setdefault(guild_id, [])
         if played and played[-1] is current:
             played.pop()
         previous = played.pop() if played else None
-        queue = queues.setdefault(self.guild_id, [])
+        queue = queues.setdefault(guild_id, [])
         queue.insert(0, (current, interaction.channel))
         if previous:
             queue.insert(0, (previous, interaction.channel))
-        skipped_guilds.add(self.guild_id)
+        skipped_guilds.add(guild_id)
         voice_client.stop()
         await interaction.response.defer()
 
@@ -1709,12 +1729,14 @@ class PlayerView(discord.ui.View):
         emoji="🔄",
         style=discord.ButtonStyle.secondary,
         row=0,
+        custom_id="player:restart",
     )
     async def restart_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
+        guild_id = interaction.guild.id
         voice_client = interaction.guild.voice_client
-        current = now_playing.get(self.guild_id)
+        current = now_playing.get(guild_id)
         if not voice_client or not current:
             await interaction.response.send_message(
                 "ما فيه أغنية تعمل حاليًا لإعادة تشغيلها.",
@@ -1729,55 +1751,57 @@ class PlayerView(discord.ui.View):
             return
         # Re-queue the exact current track first. The skip marker prevents
         # repeat modes and failure fallbacks from duplicating or replacing it.
-        queues.setdefault(self.guild_id, []).insert(0, (current, interaction.channel))
-        skipped_guilds.add(self.guild_id)
+        queues.setdefault(guild_id, []).insert(0, (current, interaction.channel))
+        skipped_guilds.add(guild_id)
         voice_client.stop()
         await interaction.response.defer()
 
-    @discord.ui.button(label="إيقاف", emoji="⏹️", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(
+        label="إيقاف", emoji="⏹️", style=discord.ButtonStyle.secondary, row=0,
+        custom_id="player:stop",
+    )
     async def stop_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
+        guild_id = interaction.guild.id
         voice_client = interaction.guild.voice_client
-        queues.pop(self.guild_id, None)
-        repeat_guilds.discard(self.guild_id)
-        queue_repeat_guilds.discard(self.guild_id)
+        queues.pop(guild_id, None)
+        repeat_guilds.discard(guild_id)
+        queue_repeat_guilds.discard(guild_id)
         if voice_client and (voice_client.is_playing() or voice_client.is_paused()):
-            skipped_guilds.add(self.guild_id)
+            skipped_guilds.add(guild_id)
             voice_client.stop()
         await interaction.response.send_message("⏹️ تم إيقاف التشغيل ومسح الطابور.")
 
-    @discord.ui.button(label="إيقاف مؤقت", emoji="⏸️", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(
+        label="إيقاف مؤقت", emoji="⏸️", style=discord.ButtonStyle.secondary, row=0,
+        custom_id="player:pause",
+    )
     async def pause_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         voice_client = interaction.guild.voice_client
         if voice_client and voice_client.is_playing():
             voice_client.pause()
-            button.emoji = next(
-                (emoji for emoji in interaction.guild.emojis if emoji.name == "music_play"),
-                "▶️",
-            )
         elif voice_client and voice_client.is_paused():
             voice_client.resume()
-            button.emoji = next(
-                (emoji for emoji in interaction.guild.emojis if emoji.name == "music_pause"),
-                "⏸️",
-            )
         else:
             await interaction.response.send_message(
                 "ما فيه أغنية تعمل حاليًا.", ephemeral=True
             )
             return
-        await interaction.response.edit_message(view=self)
+        await interaction.response.edit_message(view=build_player_view(interaction.guild))
 
-    @discord.ui.button(label="التالي", emoji="⏭️", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(
+        label="التالي", emoji="⏭️", style=discord.ButtonStyle.secondary, row=0,
+        custom_id="player:skip",
+    )
     async def skip_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         voice_client = interaction.guild.voice_client
         if voice_client and (voice_client.is_playing() or voice_client.is_paused()):
-            skipped_guilds.add(self.guild_id)
+            skipped_guilds.add(interaction.guild.id)
             voice_client.stop()
             await interaction.response.defer()
         else:
@@ -1788,64 +1812,81 @@ class PlayerView(discord.ui.View):
     async def _change_volume(
         self, interaction: discord.Interaction, delta: float
     ) -> None:
+        guild_id = interaction.guild.id
         voice_client = interaction.guild.voice_client
-        current = volumes.get(self.guild_id, DEFAULT_VOLUME)
+        logger.info(
+            "VOL_CLICK guild=%s delta=%s source_type=%s",
+            guild_id,
+            delta,
+            type(voice_client.source).__name__ if voice_client else None,
+        )
+        current = volumes.get(guild_id, DEFAULT_VOLUME)
         volume = round(min(MAX_VOLUME, max(MIN_VOLUME, current + delta)), 2)
-        volumes[self.guild_id] = volume
+        volumes[guild_id] = volume
         if voice_client and isinstance(
             voice_client.source, discord.PCMVolumeTransformer
         ):
             voice_client.source.volume = volume
-        self.embed.set_footer(text=player_footer_text(self.guild_id))
-        await interaction.response.edit_message(embed=self.embed, view=self)
+        await interaction.response.edit_message(
+            embed=panel_embed_with_footer(interaction),
+            view=build_player_view(interaction.guild),
+        )
 
-    @discord.ui.button(label="خفض الصوت", emoji="🔉", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(
+        label="خفض الصوت", emoji="🔉", style=discord.ButtonStyle.secondary, row=1,
+        custom_id="player:volume_down",
+    )
     async def volume_down_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         await self._change_volume(interaction, -VOLUME_STEP)
-
 
     @discord.ui.button(
         label="التكرار متوقف",
         emoji="🔁",
         style=discord.ButtonStyle.secondary,
         row=1,
+        custom_id="player:repeat",
     )
     async def repeat_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        guild_id = self.guild_id
+        guild_id = interaction.guild.id
         if guild_id not in repeat_guilds and guild_id not in queue_repeat_guilds:
             repeat_guilds.add(guild_id)
-            button.style = discord.ButtonStyle.primary
         elif guild_id in repeat_guilds:
             repeat_guilds.discard(guild_id)
             queue_repeat_guilds.add(guild_id)
-            button.style = discord.ButtonStyle.danger
         else:
             queue_repeat_guilds.discard(guild_id)
             repeat_guilds.discard(guild_id)
-            button.style = discord.ButtonStyle.secondary
-        self.embed.set_footer(text=player_footer_text(guild_id))
-        await interaction.response.edit_message(embed=self.embed, view=self)
+        await interaction.response.edit_message(
+            embed=panel_embed_with_footer(interaction),
+            view=build_player_view(interaction.guild),
+        )
 
-    @discord.ui.button(label="قائمة الانتظار", emoji="📜", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(
+        label="قائمة الانتظار", emoji="📜", style=discord.ButtonStyle.secondary, row=1,
+        custom_id="player:queue",
+    )
     async def queue_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        view = QueueView(self.guild_id)
+        view = QueueView(interaction.guild.id)
         await interaction.response.send_message(
             embed=view.make_embed(),
             view=view,
             ephemeral=True,
         )
 
-    @discord.ui.button(label="التبديل العشوائي", emoji="🔀", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(
+        label="التبديل العشوائي", emoji="🔀", style=discord.ButtonStyle.secondary, row=1,
+        custom_id="player:shuffle",
+    )
     async def shuffle_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        queue = queues.get(self.guild_id, [])
+        queue = queues.get(interaction.guild.id, [])
         if len(queue) < 2:
             await interaction.response.send_message(
                 "أضف أغنيتين على الأقل إلى قائمة الانتظار لاستخدام التبديل العشوائي.",
@@ -1858,11 +1899,37 @@ class PlayerView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="رفع الصوت", emoji="🔊", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(
+        label="رفع الصوت", emoji="🔊", style=discord.ButtonStyle.secondary, row=1,
+        custom_id="player:volume_up",
+    )
     async def volume_up_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         await self._change_volume(interaction, VOLUME_STEP)
+
+
+def build_player_view(guild: discord.Guild) -> PlayerView:
+    """Fresh panel view reflecting the current repeat/pause state and the server's emojis."""
+    view = PlayerView(guild.id)
+    _apply_music_emojis(view, guild)
+    voice_client = guild.voice_client
+    if voice_client is not None and voice_client.is_paused():
+        view.pause_button.emoji = next(
+            (emoji for emoji in guild.emojis if emoji.name == "music_play"),
+            "▶️",
+        )
+    return view
+
+
+def panel_embed_with_footer(interaction: discord.Interaction) -> discord.Embed:
+    """The panel's own embed (from the message) with the footer refreshed from current state."""
+    message = interaction.message
+    base = message.embeds[0] if message is not None and message.embeds else None
+    embed = base.copy() if base is not None else discord.Embed(color=0xE32636)
+    embed.set_footer(text=player_footer_text(interaction.guild.id))
+    return embed
+
 
 async def show_panel(
     guild: discord.Guild,
@@ -1901,8 +1968,7 @@ async def show_panel(
         embed.set_thumbnail(url=stream["thumbnail"])
     embed.set_footer(text=player_footer_text(guild.id))
     try:
-        player_view = PlayerView(guild.id, embed)
-        _apply_music_emojis(player_view, guild)
+        player_view = build_player_view(guild)
         panels[guild.id] = await channel.send(
             embed=embed,
             view=player_view,
@@ -1911,8 +1977,69 @@ async def show_panel(
         logger.exception("Could not send the player panel")
 
 
+# Short-lived cache of resolved yt-dlp streams, keyed by video id. Re-resolving costs 25-70 s on
+# a 0.15 vCPU host, which made repeat/restart/previous as slow as a brand new song. Local-file
+# results are never cached (their directory is deleted after playback) and entries are evicted
+# when playback of that URL fails. YT_STREAM_CACHE_TTL_SECONDS=0 disables the cache.
+STREAM_CACHE_MAX_ENTRIES = 20
+_stream_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def stream_cache_ttl() -> float:
+    try:
+        return max(0.0, float(os.getenv("YT_STREAM_CACHE_TTL_SECONDS", "600")))
+    except ValueError:
+        return 600.0
+
+
+def youtube_video_id(url: str) -> str | None:
+    match = YOUTUBE_VIDEO_ID_RE.search(url or "")
+    return match.group(1) if match else None
+
+
+def get_cached_stream(track: Track) -> dict[str, Any] | None:
+    video_id = youtube_video_id(track.get("webpage", ""))
+    entry = _stream_cache.get(video_id) if video_id else None
+    if entry is None:
+        return None
+    stored_at, stream = entry
+    if time.monotonic() - stored_at > stream_cache_ttl():
+        _stream_cache.pop(video_id, None)
+        return None
+    return dict(stream)
+
+
+def cache_stream(track: Track, stream: dict[str, Any]) -> None:
+    video_id = youtube_video_id(track.get("webpage", ""))
+    url = str(stream.get("url") or "")
+    if (
+        not video_id
+        or stream_cache_ttl() <= 0
+        or stream.get("local_file")
+        or not url.startswith(("https://", "http://"))
+    ):
+        return
+    _stream_cache.pop(video_id, None)
+    _stream_cache[video_id] = (time.monotonic(), dict(stream))
+    while len(_stream_cache) > STREAM_CACHE_MAX_ENTRIES:
+        _stream_cache.pop(next(iter(_stream_cache)))
+
+
+def evict_cached_stream(track: Track) -> None:
+    video_id = youtube_video_id(track.get("webpage", ""))
+    if video_id:
+        _stream_cache.pop(video_id, None)
+
+
 async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     """Resolve playable audio for a YouTube track: yt-dlp first, then Piped."""
+    cached = get_cached_stream(track)
+    if cached is not None:
+        track["local_media_dir"] = ""
+        track["local_media_file"] = ""
+        logger.info("YT_RESOLVE video=%s source=cache", youtube_video_id(track.get("webpage", "")))
+        return cached
+    resolve_started = time.monotonic()
     if youtube_is_paused():
         raise RuntimeError(
             "YouTube is temporarily paused after a bot-check; using fallback sources"
@@ -1933,6 +2060,7 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         for index, clients in enumerate(stages):
             ydl_options = dict(base_options)
             ydl_options["extractor_args"] = {"youtube": {"player_client": clients}}
+            stage_started = time.monotonic()
             try:
                 async with ytdl_lock:
                     stream = await asyncio.wait_for(
@@ -1941,8 +2069,22 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                     )
                 if not stream or not stream.get("url"):
                     raise ValueError("yt-dlp did not return a usable audio stream")
+                logger.info(
+                    "YT_RESOLVE video=%s clients=%s result=ok stage_ms=%d total_ms=%d",
+                    youtube_video_id(track.get("webpage", "")),
+                    ",".join(clients),
+                    (time.monotonic() - stage_started) * 1000,
+                    (time.monotonic() - resolve_started) * 1000,
+                )
                 break
             except Exception as stage_error:
+                logger.info(
+                    "YT_RESOLVE video=%s clients=%s result=%s stage_ms=%d",
+                    youtube_video_id(track.get("webpage", "")),
+                    ",".join(clients),
+                    type(stage_error).__name__,
+                    (time.monotonic() - stage_started) * 1000,
+                )
                 last_stage = index + 1 >= len(stages)
                 if last_stage or looks_like_youtube_block(stage_error):
                     raise
@@ -1969,6 +2111,7 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         return stream
     track["local_media_dir"] = str(stream.get("local_media_dir") or "")
     track["local_media_file"] = str(stream.get("url") or "") if stream.get("local_file") else ""
+    cache_stream(track, stream)
     return stream
 
 
@@ -2179,6 +2322,9 @@ async def advance_after_track(
     requester_channel: discord.abc.Messageable,
     finished_ok: bool,
 ) -> None:
+    if not finished_ok:
+        # A failed playback may mean the cached URL went bad; resolve it afresh next time.
+        evict_cached_stream(finished_track)
     # If extraction worked but FFmpeg later received a CDN 403, try one
     # external Piped stream before the existing SoundCloud fallback.
     piped_fallback_queued = False
