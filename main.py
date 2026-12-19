@@ -2137,7 +2137,10 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     preferred_cookie = preferred_youtube_cookie_profile()
     initial_cookie = preferred_cookie or (
         YOUTUBE_COOKIE_PROFILES[0]
-        if track.get("requested_direct_youtube") == "true" and YOUTUBE_COOKIE_PROFILES
+        if (
+            track.get("requested_direct_youtube") == "true"
+            or force_local_download
+        ) and YOUTUBE_COOKIE_PROFILES
         else None
     )
     use_cookies = bool(initial_cookie) and (
