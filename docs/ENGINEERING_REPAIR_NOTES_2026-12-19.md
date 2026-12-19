@@ -29,6 +29,10 @@
 - `start.sh` starts the PO Token provider unless `DISABLE_POT_SERVER=1`. The Render environment contains that variable name, but the value was not exposed by the read-only audit. Deno process memory was observed; its exact role in each sample is not conclusively separated between the provider and yt-dlp JS runtime.
 - Cookie contents and Discord credentials were not read or copied into this note.
 
+## CI history
+
+- First GitHub Actions run installed all application requirements and executed the full test suite (72 tests; no playback-test skips). It caught one regression in the new candidate-normalization path: normalized candidates stored the URL under `webpage`, while the common selection code initially read only yt-dlp's original URL keys. That lookup was corrected in the next branch commit. The corrected commit still needs a fresh CI run.
+
 ## Changes prepared on this branch
 
 - Expand title search to up to five YouTube matches and retain remaining candidates for bounded retries.
