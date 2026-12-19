@@ -1,7 +1,7 @@
 """Conservative health checks for YouTube Netscape cookies.
 
 This module never logs or returns cookie values. A network denial is reported as
-unknown rather than expired because YouTube may reject Railway's IP independently
+unknown rather than expired because YouTube may reject Render's IP independently
 of the account session.
 """
 from __future__ import annotations
@@ -59,7 +59,7 @@ def check_youtube_cookie_status(
     if not cookie_file or not os.path.isfile(cookie_file):
         return {
             "status": "malformed" if cookies_configured else "missing",
-            "detail": "تحقق من وجود ملف Netscape صالح داخل إعدادات Railway.",
+            "detail": "تحقق من وجود ملف Netscape صالح داخل إعدادات Render.",
             "expires_at": None,
         }
 
