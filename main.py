@@ -240,7 +240,17 @@ async def run_ytdlp_serialized(
     worker and transfer lock release to a cleanup task when the caller times out
     or is cancelled, so a later request cannot overlap the still-running job.
     """
-    await ytdl_lock.acquire()
+    lock_wait_timeout = min(
+        max(0.1, float(os.getenv("YTDLP_LOCK_WAIT_SECONDS", "5"))),
+        max(0.1, timeout),
+    )
+    try:
+        await asyncio.wait_for(ytdl_lock.acquire(), timeout=lock_wait_timeout)
+    except TimeoutError as lock_error:
+        logger.warning(
+            "YT_DLP_LOCK busy: previous extraction is still running; skipping this attempt"
+        )
+        raise TimeoutError("A previous yt-dlp worker is still running") from lock_error
     worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
     try:
         result = await asyncio.wait_for(asyncio.shield(worker), timeout=timeout)
@@ -2289,11 +2299,17 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                                 cookie_profile["id"],
                                 (time.monotonic() - cookie_started) * 1000,
                             )
+                            if isinstance(cookie_error, TimeoutError):
+                                break
                     if cookie_success:
                         break
 
                 last_stage = index + 1 >= len(stages)
-                if last_stage or looks_like_youtube_block(stage_error):
+                if (
+                    last_stage
+                    or looks_like_youtube_block(stage_error)
+                    or isinstance(stage_error, TimeoutError)
+                ):
                     raise
                 logger.info(
                     "yt-dlp clients %s gave no audio (%s); trying the next client set",
