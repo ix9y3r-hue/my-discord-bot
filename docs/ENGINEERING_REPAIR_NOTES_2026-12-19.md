@@ -33,7 +33,7 @@
 
 ## CI history
 
-- First GitHub Actions run installed all application requirements and executed the full test suite (72 tests; no playback-test skips). It caught one regression in the new candidate-normalization path: normalized candidates stored the URL under `webpage`, while the common selection code initially read only yt-dlp's original URL keys. That lookup was corrected in the next branch commit. The candidate URL normalization fix was included in the next commit. The later self-test opt-in change also needs to be covered by the next fresh CI run.
+- First GitHub Actions run installed all application requirements and executed the full test suite (72 tests; no playback-test skips). It caught one regression in the new candidate-normalization path: normalized candidates stored the URL under `webpage`, while the common selection code initially read only yt-dlp's original URL keys. That lookup was corrected in the next branch commit. The candidate URL normalization fix and the self-test opt-in change were both included in the code-changing commit tested by GitHub Actions. That run passed all 73 unit tests, Python compilation, startup-script syntax validation, and the Docker image build. A later README-only formatting correction does not change runtime code.
 
 ## Changes prepared on this branch
 
