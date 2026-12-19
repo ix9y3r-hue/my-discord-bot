@@ -473,8 +473,15 @@ async def sample_memory_while_running(interval: float = 1.0) -> None:
         await asyncio.sleep(interval)
 
 
+def configured_youtube_selftest_query() -> str:
+    """Return the diagnostic query only when an operator explicitly enables self-tests."""
+    if os.getenv("YT_SELFTEST_ENABLE", "").strip() != "1":
+        return ""
+    return os.getenv("YT_SELFTEST_QUERY", "").strip()
+
+
 async def run_youtube_selftest(query: str, clients: str = "") -> None:
-    """Operator diagnostic, enabled only when YT_SELFTEST_QUERY is set.
+    """Operator diagnostic, enabled only when YT_SELFTEST_ENABLE=1 and YT_SELFTEST_QUERY is set.
 
     Runs the real search -> stream resolution path once and fetches 5 seconds of audio with
     FFmpeg, logging each stage and the container memory. It never logs URLs or cookies.
@@ -2784,7 +2791,7 @@ async def on_ready() -> None:
         voice_watchdog.start()
     if not youtube_cookie_watchdog.is_running():
         youtube_cookie_watchdog.start()
-    selftest_query = os.getenv("YT_SELFTEST_QUERY", "").strip()
+    selftest_query = configured_youtube_selftest_query()
     if selftest_query and not getattr(bot, "_selftest_started", False):
         bot._selftest_started = True
         # Several queries may be separated by "|"; they run one after another.
