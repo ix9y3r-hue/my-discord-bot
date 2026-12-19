@@ -100,6 +100,37 @@ class YoutubeLocalDownloadTests(unittest.TestCase):
         self.assertNotIn(("process_ie_result", True), instances[0].download_calls)
         self.assertTrue(instances[0].closed)
 
+    def test_force_local_download_overrides_available_direct_stream(self):
+        class FakeStreamAndDownloadYoutubeDL(FakeYoutubeDL):
+            def process_ie_result(self, info, download=True):
+                self.download_calls.append(("process_ie_result", download))
+                if not download:
+                    return {
+                        **info,
+                        "url": "https://example.test/audio.webm",
+                        "http_headers": {"User-Agent": "test-agent"},
+                    }
+                return super().process_ie_result(info, download=True)
+
+        instances = []
+
+        def factory(options):
+            instance = FakeStreamAndDownloadYoutubeDL(options)
+            instances.append(instance)
+            return instance
+
+        result = download_youtube_audio(
+            "https://www.youtube.com/watch?v=AbCdEf12345",
+            force_download=True,
+            ydl_factory=factory,
+        )
+        try:
+            self.assertTrue(result["local_file"])
+            self.assertTrue(os.path.isfile(result["url"]))
+            self.assertEqual(instances[0].download_calls[-1], ("process_ie_result", True))
+        finally:
+            cleanup_local_download(result["local_media_dir"])
+
     def test_duration_limit_rejects_long_video_before_download(self):
         class LongYoutubeDL(FakeYoutubeDL):
             def extract_info(self, url, download=False, process=True):
