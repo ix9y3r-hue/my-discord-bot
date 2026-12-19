@@ -1128,7 +1128,12 @@ async def find_track(
 
         if not data:
             continue
-        webpage = data.get("webpage_url") or data.get("original_url") or data.get("url")
+        webpage = (
+            data.get("webpage_url")
+            or data.get("original_url")
+            or data.get("url")
+            or data.get("webpage")
+        )
         video_id = str(data.get("id") or "").strip()
         if (
             (not isinstance(webpage, str) or not webpage.startswith(("http://", "https://")))
