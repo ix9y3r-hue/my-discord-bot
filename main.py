@@ -938,7 +938,7 @@ def build_queries(search: str) -> list[str]:
     if search.startswith(("http://", "https://")):
         return [search]
     # Fetch several title matches so an unavailable first result does not end the search.
-    return [f"ytsearch5:{search}"]
+    return [f"ytsearch3:{search}"]
 
 
 async def youtube_title_from_oembed(url: str) -> str | None:
@@ -2367,6 +2367,7 @@ async def play_next(guild: discord.Guild) -> None:
                     next_youtube_candidate(track)
                     if is_youtube_query(track.get("webpage", ""))
                     and track.get("soundcloud_only") != "true"
+                    and not youtube_is_paused()
                     else None
                 )
                 if candidate:
@@ -2450,6 +2451,7 @@ async def advance_after_track(
         and guild.id not in skipped_guilds
         and is_youtube_query(finished_track.get("webpage", ""))
         and finished_track.get("soundcloud_only") != "true"
+        and not youtube_is_paused()
     ):
         candidate = next_youtube_candidate(finished_track)
         if candidate:
