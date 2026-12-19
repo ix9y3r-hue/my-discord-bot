@@ -25,6 +25,13 @@ class YtDlpSerializationTests(unittest.IsolatedAsyncioTestCase):
                 await first
 
             self.assertTrue(main.ytdl_lock.locked())
+            skipped_calls = []
+            with self.assertRaises(TimeoutError):
+                await main.run_ytdlp_serialized(
+                    lambda: skipped_calls.append("overlap"), timeout=0.1
+                )
+            self.assertEqual(skipped_calls, [])
+
             second = asyncio.create_task(
                 main.run_ytdlp_serialized(lambda: "second", timeout=1)
             )
