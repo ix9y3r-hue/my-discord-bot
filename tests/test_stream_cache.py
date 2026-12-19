@@ -20,6 +20,10 @@ class StreamCacheTests(unittest.TestCase):
     def setUp(self):
         main._stream_cache.clear()
         self.track = {"title": "Song", "webpage": URL}
+        # The embedding probe is a network call; keep these tests offline.
+        patcher = mock.patch.object(main, "youtube_embeddable_sync", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_second_resolve_uses_cache_without_calling_ytdlp(self):
         stream = {"url": "https://rr1.googlevideo.com/a", "local_file": False}

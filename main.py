@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import socket
+import urllib.error
 import urllib.parse
 import urllib.request
 from threading import Thread
@@ -250,7 +251,7 @@ panels: dict[int, discord.Message] = {}
 DEFAULT_VOLUME = 0.5
 MIN_VOLUME = 0.1
 MAX_VOLUME = 1.5
-VOLUME_STEP = 0.1
+VOLUME_STEP = 0.2  # 0.1 was only ~2 dB at the default level: clicks were hard to hear
 voice_locks: dict[int, asyncio.Lock] = {}
 voice_connection_locks: dict[int, asyncio.Lock] = {}
 STATE_FILE = os.getenv("STATE_FILE", os.path.join(DATA_DIR, "voice_state.json"))
@@ -895,11 +896,16 @@ async def extract_info(
     if is_youtube_query(query) and youtube_is_paused():
         raise RuntimeError("YouTube is temporarily paused after a bot-check; using SoundCloud")
     async with ytdl_lock:
+        search_started = time.monotonic()
         try:
-            return await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 asyncio.to_thread(default_ydl.extract_info, query, download=False),
                 timeout=EXTRACT_TIMEOUT,
             )
+            logger.info(
+                "SEARCH_TIMING flat=%s ms=%d", flat, (time.monotonic() - search_started) * 1000
+            )
+            return result
         except Exception as extraction_error:
             if is_youtube_query(query) and looks_like_youtube_block(extraction_error):
                 pause_youtube(extraction_error)
@@ -1827,6 +1833,7 @@ class PlayerView(discord.ui.View):
             voice_client.source, discord.PCMVolumeTransformer
         ):
             voice_client.source.volume = volume
+        logger.info("VOL_APPLIED guild=%s volume=%s", guild_id, volume)
         await interaction.response.edit_message(
             embed=panel_embed_with_footer(interaction),
             view=build_player_view(interaction.guild),
@@ -2031,6 +2038,23 @@ def evict_cached_stream(track: Track) -> None:
         _stream_cache.pop(video_id, None)
 
 
+def youtube_embeddable_sync(video_id: str) -> bool | None:
+    """False when the owner disabled embedding (public oEmbed answers 401/403), None if unknown."""
+    endpoint = "https://www.youtube.com/oembed?" + urllib.parse.urlencode(
+        {"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"}
+    )
+    request = urllib.request.Request(
+        endpoint, headers={"User-Agent": "Mozilla/5.0 (compatible; MusicBot/1.0)"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return True if response.status == 200 else None
+    except urllib.error.HTTPError as exc:
+        return False if exc.code in (401, 403) else None
+    except Exception:
+        return None
+
+
 async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     """Resolve playable audio for a YouTube track: yt-dlp first, then Piped."""
     cached = get_cached_stream(track)
@@ -2055,6 +2079,11 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         stages = [[selected_client]]
     else:
         stages = [list(stage) for stage in YOUTUBE_CLIENT_STAGES]
+        video_id = youtube_video_id(track.get("webpage", ""))
+        if video_id and await asyncio.to_thread(youtube_embeddable_sync, video_id) is False:
+            # web_embedded cannot play these videos; trying it first cost ~45 s before failing.
+            logger.info("YT_RESOLVE video=%s embeddable=False skipping web_embedded", video_id)
+            stages = [stage for stage in stages if stage != ["web_embedded"]] or stages
     try:
         stream = None
         for index, clients in enumerate(stages):
@@ -2079,11 +2108,12 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                 break
             except Exception as stage_error:
                 logger.info(
-                    "YT_RESOLVE video=%s clients=%s result=%s stage_ms=%d",
+                    "YT_RESOLVE video=%s clients=%s result=%s stage_ms=%d why=%s",
                     youtube_video_id(track.get("webpage", "")),
                     ",".join(clients),
                     type(stage_error).__name__,
                     (time.monotonic() - stage_started) * 1000,
+                    (str(stage_error).splitlines() or [""])[0][:160],
                 )
                 last_stage = index + 1 >= len(stages)
                 if last_stage or looks_like_youtube_block(stage_error):
