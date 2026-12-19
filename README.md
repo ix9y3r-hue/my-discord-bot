@@ -48,6 +48,6 @@ Optional environment variables, all inert unless set:
 | `DENO_V8_FLAGS=--max-old-space-size=160` | Cap Deno's heap; yt-dlp's JS challenge solver peaked near 440 MB of the 512 MB limit. |
 | `YTDLP_YOUTUBE_CLIENTS=a,b,c` | Override the yt-dlp YouTube client list. |
 | `DISCORD_429_COOLDOWN_SECONDS` | Seconds to wait before one more login attempt after a Discord 429 (default 3600, `0` = wait for a manual restart). |
-| `YT_SELFTEST_ENABLE=1` + `YT_SELFTEST_QUERY="song"` | Opt in to a startup search, stream-resolution and 5 s FFmpeg diagnostic. Disabled by default to avoid repeated CPU/RAM spikes. Separate cases with `|`; append `@@client,client` to test a client list. |
+| `YT_SELFTEST_ENABLE=1` + `YT_SELFTEST_QUERY="song"` | Opt in to a startup search, stream-resolution and 5 s FFmpeg diagnostic. Disabled by default to avoid repeated CPU/RAM spikes. Separate cases with `\|`; append `@@client,client` to test a client list. |
 
 Notes: the signed-in JS solver needs about 20-25 s per song on 0.15 vCPU (`default` clients; `web_embedded` is the slower fallback at about 45 s). `davey` is pinned below 0.2 in `requirements.txt` because 0.2.x makes discord.py 2.7.1 play silently.
