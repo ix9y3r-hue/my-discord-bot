@@ -34,6 +34,7 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
             side_effect=[RuntimeError("Sign in to confirm you're not a bot"), stream]
         )
         with mock.patch.object(main, "YOUTUBE_COOKIE_PROFILES", [{"id": "1", "path": "/tmp/test-cookies.txt"}]), \
+                mock.patch.object(main, "preferred_youtube_cookie_profile", return_value=None), \
                 mock.patch.object(main, "save_preferred_cookie_id") as save_preference, \
                 mock.patch.object(main, "pause_youtube") as pause:
             result = self.run_resolve(download=download)
@@ -59,6 +60,7 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
             {"id": "2", "path": "/tmp/cookies-two.txt"},
         ]
         with mock.patch.object(main, "YOUTUBE_COOKIE_PROFILES", profiles), \
+                mock.patch.object(main, "preferred_youtube_cookie_profile", return_value=None), \
                 mock.patch.object(main, "save_preferred_cookie_id") as save_preference:
             result = self.run_resolve(download=download)
         self.assertEqual(result["url"], stream["url"])
