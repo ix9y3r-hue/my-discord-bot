@@ -24,14 +24,35 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
                 mock.patch.object(main, "get_piped_audio_stream", patches.get("piped", mock.Mock())):
             return asyncio.run(main.resolve_youtube_stream(self.track))
 
-    def test_title_search_result_does_not_inherit_youtube_cookies(self):
-        stream = {"url": "https://example/audio", "local_file": False}
+    def test_title_search_retries_same_video_with_cookies_after_bot_check(self):
+        stream = {"url": "/tmp/audio.webm", "local_file": True, "local_media_dir": "/tmp/audio"}
         cookie_options = {"cookiefile": "/tmp/test-cookies.txt", "format": "bestaudio/best"}
+        download = mock.Mock(
+            side_effect=[RuntimeError("Sign in to confirm you're not a bot"), stream]
+        )
+        with mock.patch.object(main, "COOKIE_YTDL_OPTIONS", cookie_options), \
+                mock.patch.object(main, "pause_youtube") as pause:
+            result = self.run_resolve(download=download)
+        self.assertEqual(result["url"], stream["url"])
+        self.assertEqual(download.call_count, 2)
+        first_options = download.call_args_list[0].args[1]
+        retry_options = download.call_args_list[1].args[1]
+        self.assertNotIn("cookiefile", first_options)
+        self.assertEqual(retry_options.get("cookiefile"), "/tmp/test-cookies.txt")
+        self.assertTrue(download.call_args_list[1].kwargs["force_download"])
+        pause.assert_not_called()
+
+    def test_force_local_download_uses_cookies_for_title_results(self):
+        stream = {"url": "/tmp/audio.webm", "local_file": True, "local_media_dir": "/tmp/audio"}
+        cookie_options = {"cookiefile": "/tmp/test-cookies.txt", "format": "bestaudio/best"}
+        self.track["force_local_download"] = "true"
         download = mock.Mock(return_value=stream)
         with mock.patch.object(main, "COOKIE_YTDL_OPTIONS", cookie_options):
             self.run_resolve(download=download)
         options = download.call_args.args[1]
-        self.assertNotIn("cookiefile", options)
+        self.assertEqual(options.get("cookiefile"), "/tmp/test-cookies.txt")
+        self.assertTrue(download.call_args.kwargs["force_download"])
+
 
     def test_direct_youtube_link_uses_cookies_when_configured(self):
         stream = {"url": "https://example/audio", "local_file": False}
@@ -89,9 +110,10 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
         self.run_resolve(download=download)
         self.assertEqual(download.call_count, 1)
 
-    def test_bot_check_does_not_try_the_second_stage(self):
-        download = mock.Mock(side_effect=RuntimeError("Sign in to confirm you\u2019re not a bot"))
-        with mock.patch.object(main, "pause_youtube") as pause, \
+    def test_bot_check_without_cookies_does_not_try_the_second_stage(self):
+        download = mock.Mock(side_effect=RuntimeError("Sign in to confirm you're not a bot"))
+        with mock.patch.object(main, "COOKIE_YTDL_OPTIONS", None), \
+                mock.patch.object(main, "pause_youtube") as pause, \
                 self.assertRaises(RuntimeError):
             self.run_resolve(download=download, piped=mock.Mock(return_value=None))
         self.assertEqual(download.call_count, 1)
