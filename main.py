@@ -2123,7 +2123,8 @@ def evict_cached_stream(track: Track) -> None:
 
 async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
     """Resolve playable audio for a YouTube track: yt-dlp first, then Piped."""
-    cached = get_cached_stream(track)
+    force_local_download = track.get("force_local_download") == "true"
+    cached = None if force_local_download else get_cached_stream(track)
     if cached is not None:
         track["local_media_dir"] = ""
         track["local_media_file"] = ""
@@ -2134,10 +2135,11 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
         raise RuntimeError(
             "YouTube is temporarily paused after a bot-check; using fallback sources"
         )
-    # Cookies are used only when the user supplied a direct YouTube URL.
-    # A title-search result is a normal search result, not a direct-link request.
+    # Keep the low-cost unauthenticated attempt first for ordinary title searches.
+    # If YouTube bot-checks that selected result, retry that exact video once with
+    # the valid account cookies already configured on Render.
     use_cookies = (
-        track.get("requested_direct_youtube") == "true"
+        (track.get("requested_direct_youtube") == "true" or force_local_download)
         and COOKIE_YTDL_OPTIONS is not None
     )
     base_options = dict(COOKIE_YTDL_OPTIONS if use_cookies else BASE_YTDL)
@@ -2160,7 +2162,12 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
             try:
                 async with ytdl_lock:
                     stream = await asyncio.wait_for(
-                        asyncio.to_thread(download_youtube_audio, track["webpage"], ydl_options),
+                        asyncio.to_thread(
+                            download_youtube_audio,
+                            track["webpage"],
+                            ydl_options,
+                            force_download=force_local_download,
+                        ),
                         timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
                     )
                 if not stream or not stream.get("url"):
@@ -2182,6 +2189,48 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                     (time.monotonic() - stage_started) * 1000,
                     (str(stage_error).splitlines() or [""])[0][:160],
                 )
+                if (
+                    looks_like_youtube_block(stage_error)
+                    and not use_cookies
+                    and COOKIE_YTDL_OPTIONS is not None
+                ):
+                    cookie_options = dict(COOKIE_YTDL_OPTIONS)
+                    cookie_options["extractor_args"] = {
+                        "youtube": {"player_client": clients}
+                    }
+                    cookie_started = time.monotonic()
+                    try:
+                        async with ytdl_lock:
+                            cookie_stream = await asyncio.wait_for(
+                                asyncio.to_thread(
+                                    download_youtube_audio,
+                                    track["webpage"],
+                                    cookie_options,
+                                    force_download=True,
+                                ),
+                                timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
+                            )
+                        if not cookie_stream or not cookie_stream.get("url"):
+                            raise ValueError("Cookie-authenticated retry returned no playable audio")
+                        stream = cookie_stream
+                        use_cookies = True
+                        logger.warning(
+                            "YT_COOKIE_RETRY video=%s result=ok clients=%s local_file=%s elapsed_ms=%d",
+                            youtube_video_id(track.get("webpage", "")),
+                            ",".join(clients),
+                            bool(stream.get("local_file")),
+                            (time.monotonic() - cookie_started) * 1000,
+                        )
+                        break
+                    except Exception as cookie_error:
+                        logger.warning(
+                            "YT_COOKIE_RETRY video=%s result=%s elapsed_ms=%d",
+                            youtube_video_id(track.get("webpage", "")),
+                            type(cookie_error).__name__,
+                            (time.monotonic() - cookie_started) * 1000,
+                        )
+                        raise stage_error
+
                 last_stage = index + 1 >= len(stages)
                 if last_stage or looks_like_youtube_block(stage_error):
                     raise
@@ -2444,6 +2493,31 @@ async def advance_after_track(
     if not finished_ok:
         # A failed playback may mean the cached URL went bad; resolve it afresh next time.
         evict_cached_stream(finished_track)
+
+    # Direct Googlevideo URLs can expire or be rejected when FFmpeg opens them.
+    # Retry one time by downloading the selected YouTube result with yt-dlp
+    # (using account cookies when configured), then play the local file.
+    if (
+        not finished_ok
+        and guild.id not in skipped_guilds
+        and is_youtube_query(finished_track.get("webpage", ""))
+        and finished_track.get("piped_fallback") != "true"
+        and not finished_track.get("local_media_file")
+        and finished_track.get("force_local_download") != "true"
+        and not youtube_is_paused()
+    ):
+        retry_track = dict(finished_track)
+        retry_track["force_local_download"] = "true"
+        retry_track["requester"] = finished_track.get("requester", "")
+        queues.setdefault(guild.id, []).insert(0, (retry_track, requester_channel))
+        await send_safely(
+            requester_channel,
+            "تعذر استمرار رابط البث المباشر؛ أعيد تجهيز نفس نتيجة يوتيوب كملف صوتي محلي...",
+        )
+        if now_playing.get(guild.id) is finished_track:
+            now_playing.pop(guild.id, None)
+        await play_next(guild)
+        return
 
     # Try remaining YouTube title-search results before abandoning the title for SoundCloud.
     if (

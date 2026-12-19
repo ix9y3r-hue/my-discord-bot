@@ -43,6 +43,7 @@ def download_youtube_audio(
     url: str,
     ydl_options: dict[str, Any] | None = None,
     *,
+    force_download: bool = False,
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Download one YouTube track and return metadata with a local audio path.
@@ -127,7 +128,8 @@ def download_youtube_audio(
         info = ydl.process_ie_result(raw_info, download=False)
         logger.info("YT_TIMING select_format_ms=%d", (time.monotonic() - t1) * 1000)
         if (
-            isinstance(info, dict)
+            not force_download
+            and isinstance(info, dict)
             and isinstance(info.get("url"), str)
             and info.get("url", "").startswith(("https://", "http://"))
             and isinstance(info.get("http_headers"), dict)
