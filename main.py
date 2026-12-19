@@ -384,7 +384,10 @@ async def run_youtube_cookie_check() -> dict[str, Any]:
     async with youtube_cookie_check_lock:
         result = await asyncio.to_thread(
             inspect_youtube_cookie_status,
-            YOUTUBE_COOKIE_FILE,
+            (
+                preferred_youtube_cookie_profile()
+                or (YOUTUBE_COOKIE_PROFILES[0] if YOUTUBE_COOKIE_PROFILES else {})
+            ).get("path"),
             YOUTUBE_COOKIES_CONFIGURED,
         )
         status = str(result.get("status", "unknown"))
