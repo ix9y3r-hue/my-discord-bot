@@ -2270,7 +2270,10 @@ async def resolve_youtube_stream(track: Track) -> dict[str, Any]:
                                 download_youtube_audio,
                                 track["webpage"],
                                 cookie_options,
-                                force_download=True,
+                                # Prefer a short-lived direct stream URL after the cookie retry.
+                                # The existing force-local retry remains available if FFmpeg
+                                # later rejects the CDN URL.
+                                force_download=force_local_download,
                                 timeout=float(os.getenv("YOUTUBE_RESOLVE_TIMEOUT_SECONDS", "120")),
                             )
                             if not cookie_stream or not cookie_stream.get("url"):
