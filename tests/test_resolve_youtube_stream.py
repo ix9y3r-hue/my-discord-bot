@@ -20,6 +20,7 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
 
     def run_resolve(self, **patches):
         with mock.patch.object(main, "youtube_is_paused", return_value=patches.get("paused", False)), \
+                mock.patch.object(main, "youtube_embeddable_sync", return_value=patches.get("embeddable")), \
                 mock.patch.object(main, "download_youtube_audio", patches.get("download", mock.Mock())), \
                 mock.patch.object(main, "get_piped_audio_stream", patches.get("piped", mock.Mock())):
             return asyncio.run(main.resolve_youtube_stream(self.track))
@@ -77,6 +78,20 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
             self.run_resolve(download=download, piped=mock.Mock(return_value=None))
         self.assertEqual(download.call_count, 1)
         pause.assert_called_once()
+
+    def test_non_embeddable_video_skips_web_embedded(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        download = mock.Mock(return_value=stream)
+        self.run_resolve(download=download, embeddable=False)
+        stages = [call.args[1]["extractor_args"]["youtube"]["player_client"] for call in download.call_args_list]
+        self.assertEqual(stages, [["default"]])
+
+    def test_embeddable_video_still_tries_web_embedded_first(self):
+        stream = {"url": "https://example/audio", "local_file": False}
+        download = mock.Mock(return_value=stream)
+        self.run_resolve(download=download, embeddable=True)
+        stages = [call.args[1]["extractor_args"]["youtube"]["player_client"] for call in download.call_args_list]
+        self.assertEqual(stages, [["web_embedded"]])
 
     def test_paused_youtube_skips_ytdlp(self):
         download = mock.Mock()
