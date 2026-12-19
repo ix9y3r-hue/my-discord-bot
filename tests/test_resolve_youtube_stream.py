@@ -15,6 +15,7 @@ except ModuleNotFoundError:  # optional deps (yt-dlp/Flask) missing
 @unittest.skipIf(main is None, "bot dependencies (yt-dlp/Flask) are not installed")
 class ResolveYoutubeStreamTests(unittest.TestCase):
     def setUp(self):
+        main._stream_cache.clear()
         self.track = {"title": "Song", "webpage": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
 
     def run_resolve(self, **patches):
