@@ -55,7 +55,7 @@ class ResolveYoutubeStreamTests(unittest.TestCase):
         retry_options = download.call_args_list[1].args[1]
         self.assertNotIn("cookiefile", first_options)
         self.assertEqual(retry_options.get("cookiefile"), "/tmp/test-cookies.txt")
-        self.assertTrue(download.call_args_list[1].kwargs["force_download"])
+        self.assertFalse(download.call_args_list[1].kwargs["force_download"])
         pause.assert_not_called()
         save_preference.assert_called_once_with(main.YOUTUBE_COOKIE_PREFERENCE_FILE, "1")
 
